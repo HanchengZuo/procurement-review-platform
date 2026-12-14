@@ -86,7 +86,7 @@ async function api(path, body = {}) {
   const res = await fetch('/api/' + path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-PRP': '1' },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...body, view: S?.acting || 0 }),
   })
   const data = await res.json()
   if (!res.ok) {
@@ -117,7 +117,7 @@ async function refresh() {
     login()
     return false
   }
-  if (S.me.mustChange) {
+  if (S.me.mustChange && !S.acting) {
     login(true)
     return false
   }
@@ -150,8 +150,10 @@ async function route() {
       : ''
   app.innerHTML = `<header class="top"><button data-act="menu" class="bare mobile" aria-label="导航">${icon('menu')}</button>${brand}<div class="spacer"></div>
     ${S.demo ? '<span class="demo">演示环境</span>' : ''}
+    ${S.acting ? button('返回 root', 'switch-user', 'arrow-left', 'return-root', S.rootId) : ''}
+    ${S.targets ? button('切换用户', 'choose-user', 'users', 'switch-btn') : ''}
     <button class="account bare" data-act="profile"><b>${esc(S.me.name[0])}</b><span>${esc(S.me.name)}</span>${icon('chevron-down', 15)}</button>
-    <div id="profile" hidden><p>${esc(S.me.username)} · ${roles[S.me.role]}</p>${button('修改密码', 'password', 'key-round', 'bare')}${button('退出登录', 'logout', 'log-out', 'bare')}</div></header>
+    <div id="profile" hidden><p>${esc(S.me.username)} · ${roles[S.me.role]}</p>${S.acting ? '<p>root 代操作中</p>' : button('修改密码', 'password', 'key-round', 'bare')}${button('退出登录', 'logout', 'log-out', 'bare')}</div></header>
     <aside>${nav('工作空间', ['home', 'draw', 'records'])}${nav('基础资料', ['people', 'departments'])}${nav('系统管理', ['users', 'logs'])}
     <div class="side-foot">${icon('shield-check', 17)} 全程操作留痕</div></aside><div class="veil" data-act="menu"></div><main></main>`
   if (page === 'draw') {
@@ -178,7 +180,7 @@ function recordsTable(rows) {
       `<strong>${esc(r.name)}</strong>`,
       esc(r.code),
       r.total + ' 人',
-      esc(r.actor.split(' (')[0]),
+      esc(r.actor.split(' (')[0]) + (r.actor.endsWith('[root 代操作]') ? ' · root 代操作' : ''),
       date(r.created).slice(0, 16),
       badge(status(r), r.reason ? 'gray' : r.finished ? 'green' : 'orange'),
       button(r.uid === S.me.id && !r.finished ? '继续抽取' : '查看详情', 'record', '', 'link', r.id),
@@ -493,6 +495,22 @@ function logDetails(id) {
     true,
   )
 }
+function showTargets(query) {
+  $('#targets').innerHTML =
+    S.targets
+      .filter((u) =>
+        [u.name, u.username, roles[u.role]].join(' ').toLowerCase().includes(query.trim().toLowerCase()),
+      )
+      .map((u) => {
+        const reason =
+          u.id === S.me.id ? '当前用户' : !u.active ? '已停用' : u.locked > Date.now() ? '已冻结' : ''
+        return `<button type="button" data-act="switch-user" data-id="${u.id}" ${reason ? 'disabled' : ''}><span><strong>${esc(u.name)}</strong>　${esc(u.username)}</span>${badge(roles[u.role], 'blue')}${reason || icon('chevron-right', 16)}</button>`
+      })
+      .join('') || '<p>' + (S.targets.length ? '未找到匹配账号' : '请先在用户管理中新增账号') + '</p>'
+}
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'target-search') showTargets(e.target.value)
+})
 async function handle(btn) {
   const id = Number(btn.dataset.id)
   const act = btn.dataset.act
@@ -500,6 +518,23 @@ async function handle(btn) {
   switch (act) {
     case 'menu':
       return $('aside').classList.toggle('open')
+    case 'choose-user':
+      modal(
+        '切换用户',
+        '<p>切换后将使用所选账号的权限。业务操作真实生效，日志会标明 root 代操作。</p><input id="target-search" type="search" placeholder="搜索姓名、账号或角色" aria-label="搜索用户"><div id="targets"></div>',
+      )
+      showTargets('')
+      $('#target-search').focus()
+      return
+    case 'switch-user':
+      await api('switch', { id })
+      history.replaceState(null, '', '/')
+      close()
+      if (await refresh()) {
+        await route()
+        toast(S.acting ? '已切换为 ' + S.me.name + '（' + S.me.username + '）' : '已返回 root')
+      }
+      return
     case 'profile':
       return ($('#profile').hidden = !$('#profile').hidden)
     case 'eye': {

@@ -63,17 +63,34 @@ function byId(table, id) {
 }
 function authenticate(ctx) {
   const user = one(
-    'SELECT u.* FROM sessions s JOIN users u ON u.id=s.uid WHERE token=? AND expires>? AND active=1 AND locked<=?',
+    'SELECT u.*,s.acting FROM sessions s JOIN users u ON u.id=s.uid WHERE token=? AND expires>? AND active=1 AND locked<=?',
     ctx.token,
     Date.now(),
     Date.now(),
   )
   if (!user) fail('登录已失效，请重新登录', 401)
-  ctx.user = user
+  ctx.root = user.username === 'root' && user.role === 'admin' && !user.mustChange
   ctx.actor = user.name + ' (' + user.username + ')'
-  ctx.admin = user.role === 'admin'
-  ctx.canDraw = user.role !== 'auditor'
-  return user
+  let effective = user
+  if (user.acting) {
+    check(ctx.root)
+    const target = byId('users', user.acting)
+    if (!target.active || target.locked > Date.now()) {
+      run('UPDATE sessions SET acting=NULL WHERE token=?', ctx.token)
+      audit(ctx, '目标账号不可用，自动返回 root', { id: target.id })
+      user.acting = null
+    } else {
+      effective = target
+      ctx.actor = target.name + ' (' + target.username + ') [root 代操作]'
+    }
+  }
+  ctx.acting = user.acting
+  if (ctx.expected !== undefined && ctx.expected !== (user.acting || 0))
+    fail('当前身份已更改，请刷新页面后重试', 409)
+  ctx.user = effective
+  ctx.admin = effective.role === 'admin'
+  ctx.canDraw = effective.role !== 'auditor'
+  return effective
 }
 
 const dummy = await encode(secret())
@@ -118,7 +135,12 @@ async function login(ctx, b) {
     const token = secret()
     run('UPDATE users SET failures=0,locked=0,lastLogin=? WHERE id=?', Date.now(), u.id)
     run('DELETE FROM sessions WHERE expires<=?', Date.now())
-    run('INSERT INTO sessions VALUES(?,?,?)', hash(token), u.id, Date.now() + 28800000)
+    run(
+      'INSERT INTO sessions(token,uid,expires) VALUES(?,?,?)',
+      hash(token),
+      u.id,
+      Date.now() + 28800000,
+    )
     audit(ctx, '登录成功')
     ctx.res.setHeader('Set-Cookie', cookie(token))
     return { mustChange: u.mustChange }
@@ -132,7 +154,14 @@ function revision() {
 function state(ctx) {
   const { user: u } = ctx
   const data = { me: one('SELECT ' + fields + ' FROM users WHERE id=?', u.id), demo: DEMO }
-  if (u.mustChange) return data
+  if (u.mustChange && !ctx.acting) return data
+  if (ctx.root) {
+    data.rootId = ctx.acting ? one("SELECT id FROM users WHERE username='root'").id : u.id
+    data.acting = ctx.acting || 0
+    data.targets = all(
+      "SELECT id,username,name,role,active,locked FROM users WHERE username!='root' ORDER BY id",
+    )
+  }
   data.departments = all('SELECT * FROM departments ORDER BY id')
   data.people = all('SELECT * FROM people ORDER BY id')
   data.revision = digest([data.departments, data.people])
@@ -248,7 +277,27 @@ async function api(ctx, path, b) {
     }
     return state(ctx)
   }
+  ctx.expected = b.view ?? 0
   const u = authenticate(ctx)
+  if (path === 'switch') {
+    check(ctx.root)
+    return transaction(() => {
+      const target = byId('users', b.id)
+      if (!target.active || target.locked > Date.now()) fail('账号已停用或冻结，暂不可切换')
+      run(
+        'UPDATE sessions SET acting=? WHERE token=?',
+        target.username === 'root' ? null : target.id,
+        ctx.token,
+      )
+      audit(ctx, target.username === 'root' ? '返回 root' : '切换用户', {
+        operator: 'root',
+        from: u.username,
+        to: target.username,
+        targetId: target.id,
+      })
+      return {}
+    })
+  }
   if (path === 'logout') {
     run('DELETE FROM sessions WHERE token=?', ctx.token)
     ctx.res.setHeader('Set-Cookie', cookie('', 0))
@@ -256,6 +305,7 @@ async function api(ctx, path, b) {
     return {}
   }
   if (path === 'password') {
+    check(!ctx.acting)
     validPassword(b.password)
     if (typeof b.old !== 'string' || b.old.length > 128 || !(await match(b.old, u.password)))
       fail('原密码错误')
@@ -270,7 +320,7 @@ async function api(ctx, path, b) {
     if (u.username === 'root') removeInitial()
     return {}
   }
-  check(!u.mustChange)
+  check(!u.mustChange || ctx.acting)
   if (path === 'save') {
     check(ctx.admin)
     const pw = b.table === 'users' && b.password ? await encode(validPassword(b.password)) : null

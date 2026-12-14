@@ -78,6 +78,21 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
     await op('logs', {}, 403)
     await aud('lock', {}, 403)
   })
+  await t.test('仅 root 可切换，受目标权限约束，跨页旧身份不能写入', async () => {
+    await op('switch', { id: 1 }, 403)
+    await admin('switch', { id: 3 })
+    const state = await admin('state')
+    assert.equal(state.me.username, 'auditor')
+    assert.equal(state.users, undefined)
+    await admin('lock', { view: 3 }, 403)
+    await admin('save', { table: 'departments', name: '过期' }, 409)
+    await admin('password', { view: 3 }, 403)
+    await admin('switch', { view: 3, id: 2 })
+    await admin('logs', { view: 2 }, 403)
+    await admin('switch', { view: 2, id: 1 })
+    assert.equal((await admin('state')).me.username, 'root')
+    assert.ok((await admin('logs', { q: 'root 代操作' })).total > 0)
+  })
   const config = {
     code: 'A1',
     name: '采购测试',

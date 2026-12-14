@@ -109,4 +109,24 @@ if (!one('SELECT id FROM departments LIMIT 1'))
       finish(ctx, one('SELECT * FROM records WHERE id=?', id), secret())
     })
   })
+if (one('SELECT count(*) n FROM users').n === 1) {
+  const { encode } = await import('../database.js')
+  for (const [username, name, role] of [
+    ['demo_op', '李晓峰', 'operator'],
+    ['demo_audit', '赵静', 'auditor'],
+    ['demo_admin', '陈思远', 'admin'],
+  ]) {
+    const password = await encode(secret())
+    transaction(() => {
+      run(
+        'INSERT INTO users(username,name,role,password,mustChange) VALUES(?,?,?,?,1)',
+        username,
+        name,
+        role,
+        password,
+      )
+      audit({ actor: 'system', ip: 'local' }, '新增演示账号', { name, username, role })
+    })
+  }
+}
 await import('../server.js')

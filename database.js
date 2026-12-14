@@ -52,6 +52,9 @@ WHEN OLD.finished IS NOT NULL OR OLD.snapshot!=NEW.snapshot OR OLD.seed!=NEW.see
  OR OLD.uid!=NEW.uid OR OLD.code!=NEW.code OR OLD.created!=NEW.created OR OLD.id!=NEW.id
  BEGIN SELECT RAISE(ABORT,'immutable'); END;
 `)
+if (!all('PRAGMA table_info(sessions)').some((c) => c.name === 'acting')) {
+  db.exec('ALTER TABLE sessions ADD COLUMN acting INTEGER REFERENCES users(id)')
+}
 export function audit(ctx, action, detail = {}) {
   // The portable backup tool may append an event from a separate process.
   if (db.isTransaction === false) return transaction(() => audit(ctx, action, detail))
