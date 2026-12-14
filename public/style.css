@@ -1179,3 +1179,27 @@ textarea {
     white-space: nowrap;
   }
 }
+.backup-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: #56718e;
+  font-size: 13px;
+  margin-top: -4px;
+  margin-bottom: 18px;
+}
+.backup-state span {
+  margin-left: auto;
+}
+.backup-state.warning {
+  color: #a54e08;
+  background: #fff3dc;
+  padding: 10px;
+  border-radius: 8px;
+}
+@media (max-width: 760px) {
+  .backup-state span {
+    margin-left: 24px;
+  }
+}

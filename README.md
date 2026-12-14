@@ -1,8 +1,14 @@
 # 采购评审人员抽取管理平台
 
-单机内网应用，使用 Node.js 24 或更高版本、内置 SQLite 和本地静态资源。运行时无需下载 npm 包或连接外网。服务只监听 127.0.0.1，内网访问通过同机 NGINX 反向代理。应用使用独立域名的根路径。
+单机内网应用，使用 Node.js 24 或更高版本、内置 SQLite 和本地静态资源。运行时无需下载 npm 包或连接外网。Windows 免安装包直接提供 HTTP 或 HTTPS 服务，默认监听 0.0.0.0:8080。源码开发模式只监听本机。
 
-## 本机启动
+## Windows 10 x64 免安装版
+
+发布包位于 `dist/PRP-1.1.0-Win10-x64.zip`，实际交付只需此文件。完整解压后双击「01 启动平台」，访问 http://127.0.0.1:8080 。首次密码在 `data/live/root-initial.txt`。正式部署建议启用内网 HTTPS。
+
+详见 [Windows 部署、迁移和升级说明](deploy/windows.txt)。每日及抽取后自动备份随免安装版启动，默认保留 30 天。迁移、恢复和升级均校验 SHA-256、数据库、外键、历史抽取结果和日志链。旧目录停用后仍保留原始业务库。异地镜像和登录后自启按需设置。
+
+## 本机开发启动
 
 在项目根目录执行命令。以下两个环境的数据库、登录密码和会话相互独立。
 
@@ -37,48 +43,11 @@ PRP-1 使用 UTF-8 和十六进制小写编码。保存原始 JSON 字段顺序�
 
 复核针对名单快照与抽取计算。外层导出元数据、实际操作时间、人员资格和项目立项需结合日志及业务台账核对。数据库触发器阻止应用常规更新或删除已完成结果及日志。日志以 SHA-256 串联，持有主机或数据库完全权限的人仍可能整体改写或回滚数据。请独立保管事前承诺值、抽取凭证、日志摘要和备份，将服务器管理与业务监督职责分开。
 
-## 内网发布
+## 备份和打包
 
-以单台 Linux 服务器、systemd、同机 NGINX 和内网 HTTPS 证书为例。应用使用本机磁盘、单进程写入，不配置多实例共享 SQLite 文件。页面时间按北京时间显示，服务器需校时。
+在项目根执行 `npm run backup` 可对本机正式库制作新版 .prp 文件，生成到 backups 目录。将文件拖到 Windows 版「06 一键恢复」即可导入，迁移前请停止旧服务。源码开发版不会自动停用。请勿直接复制运行中数据库或覆盖 data 目录。
 
-1. 在服务器准备 Node.js 24+、NGINX、内网域名解析及受信任证书。用 `node -v` 和 `command -v node` 核对版本、路径。模板使用 /usr/bin/node，若不同请修改服务文件。
-2. 仅部署已提交的源代码。可在项目根目录运行 `git archive --format=tar.gz --prefix=procurement-review-platform/ -o procurement-release.tar.gz HEAD`，将压缩包传入内网服务器。不打包本机数据、密码、Git 元数据、开发依赖或测试证书。
-3. 以下首次部署命令以已进入压缩包所在目录为前提。若专用账号已存在，跳过创建命令。
-
-```sh
-sudo useradd --system --user-group --home-dir /var/lib/procurement --shell /usr/sbin/nologin procurement
-sudo tar --no-same-owner -xzf procurement-release.tar.gz -C /opt
-cd /opt/procurement-review-platform
-sudo install -m 0644 deploy/procurement.service /etc/systemd/system/procurement.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now procurement
-sudo systemctl status procurement
-sudo install -m 0644 deploy/nginx.conf /etc/nginx/conf.d/procurement.conf
-```
-
-4. 编辑 /etc/nginx/conf.d/procurement.conf，把示例域名、证书和私钥改为实际值。确认主配置在 http 块内加载该文件，防火墙只向授权内网开放 HTTPS。保留 Host 和覆盖 X-Real-IP 的配置。禁止将项目目录或数据目录作为 NGINX 静态网站根目录。
-
-```sh
-sudo nginx -t && sudo systemctl reload nginx
-sudo cat /var/lib/procurement/root-initial.txt
-```
-
-5. 用实际 HTTPS 域名登录 root，立即更换密码。核对冻结、权限、人员导入、抽取、凭证和日志。建议在独立验收库完成模拟抽取，以免在正式库留下测试项目。故障排查可查看 `sudo journalctl -u procurement -n 100`。
-
-服务模板将 DATA_DIR 设为 /var/lib/procurement，PORT 设为 3080，SECURE_COOKIE=1 只通过 HTTPS 使用 Cookie，TRUST_PROXY=1 仅读取同机反向代理覆盖后的客户端地址。变更端口时同步修改 NGINX。
-
-## 备份与恢复
-
-从项目根目录执行。建议每天和升级前做一次备份，按公司要求将数据库及摘要分开保管。
-
-```sh
-# 本机正式库
-npm run backup
-# Linux 服务，备份到数据目录下的 backups
-sudo -u procurement env DATA_DIR=/var/lib/procurement /usr/bin/node scripts/backup.js
-```
-
-脚本先核对日志链，使用 SQLite 在线备份，清除备份中的会话并检查数据库完整性，输出 .sqlite 和对应 .json 摘要。恢复前停服务，保留整个原数据目录，核对备份文件 SHA-256 与独立保管的摘要一致。将备份复制到新的空数据目录并命名为 platform.sqlite，确保目录和文件归服务账号所有，权限分别为 0700 和 0600。不要混入旧库的 -wal 或 -shm 文件。重新启动，核对末条备份日志编号及摘要、人员和抽取记录。
+运行 `npm run windows` 用 Python 3 标准库构建 Windows ZIP，并生成 SHA-256 文件。脚本从 [Node.js 官方发行目录](https://nodejs.org/dist/v24.24.0/) 下载固定版本 x64 运行环境并校验摘要。构建时可复用 .checks/win-x64.zip。包内仅包含白名单程序、说明和运行环境，不包含本机数据。目标电脑不需要 Python。Windows 兼容范围及系统维护要求见 [Node.js 24 平台说明](https://github.com/nodejs/node/blob/v24.x/BUILDING.md#platform-list)。
 
 ## 开发验证
 

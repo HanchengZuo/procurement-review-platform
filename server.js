@@ -1,7 +1,13 @@
 import http from 'node:http'
+import https from 'node:https'
+import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { automatic } from './scripts/automatic.js'
+import { atomic } from './scripts/storage.js'
 import { readFileSync } from 'node:fs'
 import { hash, secret, digest } from './draw.js'
 import {
+  db,
   one,
   all,
   run,
@@ -18,7 +24,10 @@ import {
 
 const DEMO = process.env.DEMO === '1'
 const roles = ['admin', 'operator', 'auditor']
-const secure = process.env.SECURE_COOKIE === '1'
+const root = process.env.PRP_HOME
+const tls = !!root && process.env.PRP_TLS === '1'
+const secure = tls || process.env.SECURE_COOKIE === '1'
+let scheduler
 const fields = 'id,username,name,role,active,locked,failures,mustChange,lastLogin'
 const cookieName = DEMO ? 'prp_demo' : 'prp'
 const cookie = (token, seconds = 28800) =>
@@ -132,6 +141,7 @@ function state(ctx) {
     json_extract(snapshot,'$.name') name,json_extract(snapshot,'$.actor') actor,
     json_extract(snapshot,'$.total') total,json_extract(snapshot,'$.fixed.name') fixed
     FROM records ORDER BY id DESC`)
+  if (ctx.admin && scheduler) data.backup = scheduler.status()
   if (ctx.admin) data.users = all('SELECT ' + fields + ' FROM users ORDER BY id')
   return data
 }
@@ -308,6 +318,7 @@ async function api(ctx, path, b) {
           check(ctx.canDraw && r.uid === u.id)
           if (typeof b.nonce !== 'string' || !/^[a-f0-9]{64}$/.test(b.nonce)) fail('随机值无效')
           finish(ctx, r, b.nonce)
+          if (scheduler) setImmediate(() => scheduler.queue())
         } else {
           check(ctx.admin)
           const reason = str(b.reason, 200, 4)
@@ -352,75 +363,93 @@ const files = new Map(
     ],
   ]),
 )
-http
-  .createServer(async (req, res) => {
-    res.setHeader(
-      'Content-Security-Policy',
-      "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
-    )
-    res.setHeader('X-Content-Type-Options', 'nosniff')
-    res.setHeader('Cache-Control', 'no-store')
-    res.setHeader('Referrer-Policy', 'no-referrer')
-    const path = req.url.split('?')[0]
-    const ctx = {
-      ip:
-        process.env.TRUST_PROXY === '1'
-          ? req.headers['x-real-ip'] || req.socket.remoteAddress
-          : req.socket.remoteAddress,
-      actor: '未登录',
-      token: hash(
-        req.headers.cookie?.match(
-          new RegExp('(?:^|; *)' + cookieName + '=([a-f0-9]{64})(?:;|$)'),
-        )?.[1] || '',
-      ),
-      res,
+const handler = async (req, res) => {
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
+  )
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Referrer-Policy', 'no-referrer')
+  const path = req.url.split('?')[0]
+  const ctx = {
+    ip: req.socket.remoteAddress,
+    actor: '未登录',
+    token: hash(
+      req.headers.cookie?.match(new RegExp('(?:^|; *)' + cookieName + '=([a-f0-9]{64})(?:;|$)'))?.[1] ||
+        '',
+    ),
+    res,
+  }
+  try {
+    const file = files.get(path === '/' ? '/index.html' : path)
+    if (req.method === 'GET' && file) {
+      if (path === '/verify.html')
+        res.setHeader('Content-Disposition', 'attachment; filename="verify.html"')
+      res.setHeader('Content-Type', file[0] + '; charset=utf-8')
+      return res.end(file[1])
     }
+    if (req.method !== 'POST' || !path.startsWith('/api/')) fail('页面不存在', 404)
+    check(req.headers['content-type'] === 'application/json' && req.headers['x-prp'] === '1')
+    if (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host)
+      fail('来源无效', 403)
+    let body = ''
+    req.setEncoding('utf8')
+    for await (const chunk of req) {
+      body += chunk
+      if (body.length > 100000) fail('请求过大')
+    }
+    let b
     try {
-      const file = files.get(path === '/' ? '/index.html' : path)
-      if (req.method === 'GET' && file) {
-        if (path === '/verify.html')
-          res.setHeader('Content-Disposition', 'attachment; filename="verify.html"')
-        res.setHeader('Content-Type', file[0] + '; charset=utf-8')
-        return res.end(file[1])
-      }
-      if (req.method !== 'POST' || !path.startsWith('/api/')) fail('页面不存在', 404)
-      check(req.headers['content-type'] === 'application/json' && req.headers['x-prp'] === '1')
-      if (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host)
-        fail('来源无效', 403)
-      let body = ''
-      req.setEncoding('utf8')
-      for await (const chunk of req) {
-        body += chunk
-        if (body.length > 100000) fail('请求过大')
-      }
-      let b
-      try {
-        b = JSON.parse(body)
-      } catch {
-        fail('无效请求')
-      }
-      if (!b || typeof b !== 'object') fail('无效请求')
-      const out = await api(ctx, path.slice(5), b)
-      res.setHeader('Content-Type', 'application/json; charset=utf-8')
-      res.end(JSON.stringify(out))
-    } catch (e) {
-      if (e.message.includes('UNIQUE constraint'))
-        e = { status: 409, message: '编号、账号或部门名称已存在' }
-      if (!e.status) console.error(e)
-      const status = e.status || 500
-      if (status !== 401 && path.startsWith('/api/') && path !== '/api/login') {
-        try {
-          audit(ctx, '操作未完成', {
-            path: path.slice(0, 80),
-            status,
-            reason: e.status ? e.message : '内部错误',
-          })
-        } catch {}
-      }
-      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
-      res.end(JSON.stringify({ error: e.status ? e.message : '操作失败，请检查输入或联系管理员' }))
+      b = JSON.parse(body)
+    } catch {
+      fail('无效请求')
     }
-  })
-  .listen(Number(process.env.PORT || 3080), '127.0.0.1', function () {
-    console.log('http://127.0.0.1:' + this.address().port)
-  })
+    if (!b || typeof b !== 'object') fail('无效请求')
+    const out = await api(ctx, path.slice(5), b)
+    res.setHeader('Content-Type', 'application/json; charset=utf-8')
+    res.end(JSON.stringify(out))
+  } catch (e) {
+    if (e.message.includes('UNIQUE constraint'))
+      e = { status: 409, message: '编号、账号或部门名称已存在' }
+    if (!e.status) console.error(e)
+    const status = e.status || 500
+    if (status !== 401 && path.startsWith('/api/') && path !== '/api/login') {
+      try {
+        audit(ctx, '操作未完成', {
+          path: path.slice(0, 80),
+          status,
+          reason: e.status ? e.message : '内部错误',
+        })
+      } catch {}
+    }
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ error: e.status ? e.message : '操作失败，请检查输入或联系管理员' }))
+  }
+}
+const server = tls
+  ? https.createServer(
+      {
+        cert: readFileSync(join(root, 'config', 'server.crt')),
+        key: readFileSync(join(root, 'config', 'server.key')),
+        minVersion: 'TLSv1.2',
+      },
+      handler,
+    )
+  : http.createServer(handler)
+server.listen(Number(process.env.PORT || 3080), root ? '0.0.0.0' : '127.0.0.1', function () {
+  console.log((tls ? 'https' : 'http') + '://127.0.0.1:' + this.address().port)
+  if (!root) return
+  scheduler = automatic(root, db)
+  const token = process.env.PRP_TOKEN
+  atomic(join(root, 'logs', token + '.ready'), String(process.pid))
+  const stop = setInterval(() => {
+    if (!existsSync(join(root, 'logs', token + '.stop'))) return
+    clearInterval(stop)
+    server.close(async () => {
+      await scheduler.close()
+      db.close()
+      process.exit(0)
+    })
+  }, 250)
+})

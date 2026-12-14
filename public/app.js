@@ -218,6 +218,7 @@ function home() {
     <section class="banner"><div><h2>评审人员抽取</h2><p>按部门随机抽取，支持指定一名评审人员，全程可追溯。</p>
     ${canDraw ? button('发起抽取', 'new', 'plus', 'white') : button('查看抽取记录', 'history', 'history', 'white')}</div><img src="/art.svg" alt=""></section>
     <div class="stats">${stats.map(([name, n, unit, i, c, k]) => `<a class="card stat" href="#${k}"><b class="${c}">${icon(i, 25)}</b><div>${name}<div><strong>${n}</strong> ${unit}</div></div></a>`).join('')}</div>
+    ${S.backup ? `<div class="backup-state ${S.backup.failed ? 'warning' : ''}">${icon('database', 16)} ${S.backup.failed ? '自动备份或异地复制异常，请检查服务器 logs/maintenance.log' : S.backup.time ? '最近自动备份　' + date(S.backup.time) : '正在准备首次自动备份'}<span>每日 ${String(S.backup.hour).padStart(2, '0')}:00 及抽取后备份 · 本地保留 ${S.backup.days} 天</span></div>` : ''}
     <section class="card"><div class="section-title"><h2>最近抽取记录</h2><a href="#records">查看全部 ${icon('chevron-right', 15)}</a></div>${recordsTable(S.records.slice(0, 6))}</section>`
 }
 const labels = { people: '评审人员', departments: '部门', users: '用户' }

@@ -6,3 +6,9 @@ data/
 *.log
 .checks/
 procurement-release.tar.gz
+dist/
+backups/
+logs/
+exports/
+incoming/
+config/

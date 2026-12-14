@@ -53,6 +53,8 @@ WHEN OLD.finished IS NOT NULL OR OLD.snapshot!=NEW.snapshot OR OLD.seed!=NEW.see
  BEGIN SELECT RAISE(ABORT,'immutable'); END;
 `)
 export function audit(ctx, action, detail = {}) {
+  // The portable backup tool may append an event from a separate process.
+  if (db.isTransaction === false) return transaction(() => audit(ctx, action, detail))
   const prev = one('SELECT hash FROM logs ORDER BY id DESC LIMIT 1')?.hash || '0'.repeat(64)
   const data = [Date.now(), ctx.actor, ctx.ip, action, JSON.stringify(detail), prev]
   run(

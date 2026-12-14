@@ -1,6 +1,6 @@
 {
   "name": "procurement-review-platform",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -12,7 +12,8 @@
     "demo": "node scripts/demo.js",
     "verify": "node scripts/verify.js",
     "backup": "node scripts/backup.js",
-    "test:browser": "node test/browser.js"
+    "test:browser": "node test/browser.js",
+    "windows": "python3 scripts/windows.py"
   },
   "devDependencies": {
     "lucide-static": "^1.91.0",
