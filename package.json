@@ -1,0 +1,22 @@
+{
+  "name": "procurement-review-platform",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "demo": "node scripts/demo.js",
+    "verify": "node scripts/verify.js",
+    "backup": "node scripts/backup.js",
+    "test:browser": "node test/browser.js"
+  },
+  "devDependencies": {
+    "lucide-static": "^1.91.0",
+    "playwright": "^1.66.0",
+    "prettier": "^3.10.3"
+  }
+}

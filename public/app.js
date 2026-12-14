@@ -1,0 +1,751 @@
+const $ = (s) => document.querySelector(s)
+const app = $('#app'),
+  dialog = $('dialog')
+const site = '采购评审人员抽取管理平台'
+const roles = { admin: '管理员', operator: '抽取员', auditor: '审计员' }
+const pages = {
+  home: ['工作台', 'layout-dashboard'],
+  draw: ['发起抽取', 'shuffle'],
+  records: ['抽取记录', 'history'],
+  people: ['评审人员库', 'users'],
+  departments: ['部门管理', 'building-2'],
+  users: ['用户管理', 'user-cog'],
+  logs: ['操作日志', 'scroll-text'],
+}
+const esc = (v) =>
+  String(v ?? '').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+  )
+const icon = (name, size = 18) =>
+  `<svg class="icon" width="${size}" height="${size}" aria-hidden="true"><use href="/icons.svg#${name}"/></svg>`
+const button = (text, action, i = '', cls = 'primary', id = '') =>
+  `<button type="button" class="${cls}" data-act="${action}" data-id="${id}">${i ? icon(i) : ''}${text}</button>`
+const submit = (text, i = '') =>
+  `<button class="primary" type="submit">${i ? icon(i) : ''}${text}</button>`
+const brand = `<div class="brand"><img src="/logo.svg" alt="">${site}</div>`
+const date = (t) => (t ? new Date(t).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }) : '—')
+const day = (t) => date(t).slice(0, 10)
+const status = (r) => (r.reason ? '已作废' : r.finished ? '已完成' : '待抽取')
+const badge = (s, c = 'green') => `<span class="badge ${c}">${esc(s)}</span>`
+const activeBadge = (v) => (v ? badge('已启用') : badge('已停用', 'gray'))
+const field = (label, name, value = '', opts = '', type = 'text') =>
+  `<label>${label}<input type="${type}" name="${name}" value="${esc(value)}" ${opts}></label>`
+const options = (entries, value) =>
+  entries
+    .map(
+      ([k, v]) =>
+        `<option value="${esc(k)}" ${String(value) === String(k) ? 'selected' : ''}>${esc(v)}</option>`,
+    )
+    .join('')
+const select = (label, name, entries, value) =>
+  `<label>${label}<select name="${name}" required>${options(entries, value)}</select></label>`
+const password = (label, name, auto = 'new-password', required = true) =>
+  `<label>${label}<div class="input-wrap">${icon('lock-keyhole')}<input type="password" name="${name}" autocomplete="${auto}" placeholder="${auto === 'new-password' ? '至少 10 位' : '请输入密码'}" maxlength="128" ${required ? 'required' : ''}><button type="button" class="bare" aria-label="显示或隐藏密码" data-act="eye">${icon('eye-off')}</button></div></label>`
+const actions = (label = '保存') =>
+  `<div class="actions">${button('取消', 'close', '', 'secondary')}${submit(label)}</div>`
+const table = (cols, rows, empty = '暂无数据') =>
+  `<div class="table-wrap"><table><thead><tr>${cols.map((c) => '<th>' + c + '</th>').join('')}</tr></thead><tbody>${rows.length ? rows.map((row) => '<tr>' + row.map((v, i) => '<td data-label="' + esc(cols[i]) + '">' + v + '</td>').join('') + '</tr>').join('') : `<tr><td colspan="${cols.length}"><div class="empty">${icon('file-text', 32)}${empty}</div></td></tr>`}</tbody></table></div>`
+let S,
+  admin,
+  canDraw,
+  page = 'home',
+  q = '',
+  filter = '',
+  offset = 0,
+  toastTimer,
+  draft,
+  record,
+  logs
+const dept = (id) => S.departments.find((d) => d.id === id)
+const eligible = (p) => p.active && dept(p.dept)?.active
+const pool = (id) => S.people.filter((p) => eligible(p) && p.dept === Number(id))
+const go = (k) => {
+  if (location.hash === '#' + k) route()
+  else location.hash = k
+}
+function toast(text) {
+  clearTimeout(toastTimer)
+  const t = $('#toast')
+  ;(dialog.open ? dialog : document.body).append(t)
+  t.textContent = text
+  t.className = 'show'
+  toastTimer = setTimeout(() => (t.className = ''), 3500)
+}
+function close() {
+  document.body.append($('#toast'))
+  dialog.close()
+}
+function modal(title, content, wide = false) {
+  close()
+  dialog.className = wide ? 'wide' : ''
+  dialog.innerHTML = `<div class="modal-head"><h2>${title}</h2><button class="bare" aria-label="关闭" data-act="close">${icon('x', 21)}</button></div><div class="modal-body">${content}</div>`
+  dialog.showModal()
+}
+async function api(path, body = {}) {
+  const res = await fetch('/api/' + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-PRP': '1' },
+    body: JSON.stringify(body),
+  })
+  const data = await res.json()
+  if (!res.ok) {
+    if (res.status === 401) {
+      login()
+      throw Error('请登录')
+    }
+    throw Error(data.error)
+  }
+  return data
+}
+function login(change = false) {
+  close()
+  S = null
+  app.innerHTML = `<div class="login">
+    <header>${brand}</header>
+    <div class="login-main"><div class="intro"><img src="/art.svg" alt=""><h2>公开透明 · 随机抽取 · 全程留痕</h2></div>
+    <form class="login-card" id="${change ? 'password' : 'login'}">
+    <h1>${change ? '设置新密码' : '账号登录'}</h1><p>${change ? '首次登录请先修改初始密码' : '欢迎使用采购评审人员抽取管理平台'}</p>
+    ${change ? password('初始密码', 'old', 'current-password') + password('新密码', 'password') + password('确认新密码', 'repeat') : `<label>账号<div class="input-wrap">${icon('user-round')}<input name="username" placeholder="请输入账号" required maxlength="32" autocomplete="username"></div></label>${password('密码', 'password', 'current-password')}`}
+    <div class="error" role="alert"></div>${submit(change ? '确认修改' : '登 录')}
+    ${change ? button('退出登录', 'logout', '', 'link') : `<small>${icon('shield-check', 16)}连续输错 5 次密码，账号将冻结 15 分钟</small>`}</form></div>
+    </div>`
+}
+async function refresh() {
+  S = await api('state')
+  if (!S.me) {
+    login()
+    return false
+  }
+  if (S.me.mustChange) {
+    login(true)
+    return false
+  }
+  admin = S.me.role === 'admin'
+  canDraw = S.me.role !== 'auditor'
+  return true
+}
+async function route() {
+  if (!S) return
+  close()
+  page = location.hash.slice(1)
+  const allowed = (k) =>
+    Object.hasOwn(pages, k) &&
+    (k !== 'users' || admin) &&
+    (k !== 'draw' || canDraw) &&
+    (k !== 'logs' || S.me.role !== 'operator')
+  if (!allowed(page)) page = 'home'
+  q = filter = ''
+  offset = 0
+  const nav = (title, keys) =>
+    keys.some(allowed)
+      ? `<small>${title}</small>` +
+        keys
+          .filter(allowed)
+          .map(
+            (k) =>
+              `<a href="#${k}" class="${page === k ? 'selected' : ''}">${icon(pages[k][1], 19)}${pages[k][0]}</a>`,
+          )
+          .join('')
+      : ''
+  app.innerHTML = `<header class="top"><button data-act="menu" class="bare mobile" aria-label="导航">${icon('menu')}</button>${brand}<div class="spacer"></div>
+    ${S.demo ? '<span class="demo">演示环境</span>' : ''}
+    <button class="account bare" data-act="profile"><b>${esc(S.me.name[0])}</b><span>${esc(S.me.name)}</span>${icon('chevron-down', 15)}</button>
+    <div id="profile" hidden><p>${esc(S.me.username)} · ${roles[S.me.role]}</p>${button('修改密码', 'password', 'key-round', 'bare')}${button('退出登录', 'logout', 'log-out', 'bare')}</div></header>
+    <aside>${nav('工作空间', ['home', 'draw', 'records'])}${nav('基础资料', ['people', 'departments'])}${nav('系统管理', ['users', 'logs'])}
+    <div class="side-foot">${icon('shield-check', 17)} 全程操作留痕</div></aside><div class="veil" data-act="menu"></div><main></main>`
+  if (page === 'draw') {
+    draft = {
+      name: '',
+      code: '',
+      total: 3,
+      fixed: '',
+      spec: false,
+      department: '',
+      groups: [{ dept: '', count: 3 }],
+    }
+    drawPage()
+  } else if (page === 'home') home()
+  else listPage()
+  if (page !== 'logs') api('visit', { page: pages[page][0] }).catch(() => {})
+  window.scrollTo(0, 0)
+}
+const title = (name, extra = '') => `<div class="heading"><h1>${name}</h1>${extra}</div>`
+function recordsTable(rows) {
+  return table(
+    ['项目名称', '项目编号', '评审人数', '发起人', '发起时间', '状态', '操作'],
+    rows.map((r) => [
+      `<strong>${esc(r.name)}</strong>`,
+      esc(r.code),
+      r.total + ' 人',
+      esc(r.actor.split(' (')[0]),
+      date(r.created).slice(0, 16),
+      badge(status(r), r.reason ? 'gray' : r.finished ? 'green' : 'orange'),
+      button(r.uid === S.me.id && !r.finished ? '继续抽取' : '查看详情', 'record', '', 'link', r.id),
+    ]),
+    '暂无抽取记录',
+  )
+}
+function home() {
+  const today = day(Date.now())
+  const done = S.records.filter((r) => r.finished && !r.reason)
+  const stats = [
+    ['可抽取人员', S.people.filter(eligible).length, '人', 'users', 'blue', 'people'],
+    [
+      '启用部门',
+      S.departments.filter((d) => d.active).length,
+      '个',
+      'building-2',
+      'teal',
+      'departments',
+    ],
+    ['累计抽取', done.length, '次', 'file-check-2', 'violet', 'records'],
+    [
+      '本月抽取',
+      done.filter((r) => day(r.finished).startsWith(today.slice(0, 7))).length,
+      '次',
+      'calendar-days',
+      'amber',
+      'records',
+    ],
+  ]
+  $('main').innerHTML =
+    title(
+      '工作台',
+      `<span class="date">${icon('calendar-days', 16)}${today.replace('-', ' 年 ').replace('-', ' 月 ')} 日</span>`,
+    ) +
+    `
+    <section class="banner"><div><h2>评审人员抽取</h2><p>按部门随机抽取，支持指定一名评审人员，全程可追溯。</p>
+    ${canDraw ? button('发起抽取', 'new', 'plus', 'white') : button('查看抽取记录', 'history', 'history', 'white')}</div><img src="/art.svg" alt=""></section>
+    <div class="stats">${stats.map(([name, n, unit, i, c, k]) => `<a class="card stat" href="#${k}"><b class="${c}">${icon(i, 25)}</b><div>${name}<div><strong>${n}</strong> ${unit}</div></div></a>`).join('')}</div>
+    <section class="card"><div class="section-title"><h2>最近抽取记录</h2><a href="#records">查看全部 ${icon('chevron-right', 15)}</a></div>${recordsTable(S.records.slice(0, 6))}</section>`
+}
+const labels = { people: '评审人员', departments: '部门', users: '用户' }
+function listPage() {
+  const canEdit = admin && labels[page]
+  const filters =
+    page === 'people'
+      ? S.departments.map((d) => [d.id, d.name])
+      : page === 'records'
+        ? ['待抽取', '已完成', '已作废'].map((x) => [x, x])
+        : []
+  $('main').innerHTML =
+    title(
+      pages[page][0],
+      canEdit
+        ? '<div class="manage">' +
+            (page === 'people' ? button('批量导入', 'batch', '', 'secondary') : '') +
+            button('新增' + labels[page], 'edit', 'plus') +
+            '</div>'
+        : page === 'logs'
+          ? button('校验日志链', 'chain', 'shield-check')
+          : '',
+    ) +
+    `
+  <section class="card"><form id="search" class="toolbar"><div class="input-wrap">${icon('search')}<input aria-label="搜索" type="search" maxlength="64" name="q" placeholder="搜索${{ logs: '操作、账号或详情', records: '项目名称、编号或发起人', people: '姓名、工号或岗位', departments: '部门名称', users: '姓名或账号' }[page]}"></div>
+  ${filters.length ? `<select aria-label="筛选" name="filter">${options([['', page === 'people' ? '全部部门' : '全部状态'], ...filters], '')}</select>` : ''}
+  ${submit('查询')}${button('重置', 'reset', '', 'secondary')}</form><div id="list"></div></section>`
+  renderList().catch((e) => toast(e.message))
+}
+async function renderList() {
+  const target = $('#list')
+  let total,
+    content,
+    size = page === 'logs' ? 20 : 12
+  if (page === 'logs') {
+    logs = await api('logs', { q, offset, until: offset ? logs?.until : undefined })
+    total = logs.total
+    content = table(
+      ['序号', '操作时间', '操作人', '操作内容', '来源地址', '操作'],
+      logs.items.map((r) => [
+        r.id,
+        date(r.time),
+        esc(r.actor),
+        esc(r.action),
+        esc(r.ip),
+        button('查看详情', 'log', '', 'link', r.id),
+      ]),
+    )
+  } else {
+    const matches = (...values) => values.join(' ').toLowerCase().includes(q.toLowerCase())
+    const rows = S[page].filter((r) => {
+      if (page === 'records')
+        return (!filter || status(r) === filter) && matches(r.name, r.code, r.actor)
+      return (
+        (!filter || r.dept === Number(filter)) &&
+        matches(r.name, r.code || '', r.post || '', r.username || '')
+      )
+    })
+    total = rows.length
+    const part = rows.slice(offset, offset + size)
+    const edit = (r) => (admin ? button('编辑', 'edit', '', 'link', r.id) : '')
+    if (page === 'records') content = recordsTable(part)
+    if (page === 'people')
+      content = table(
+        ['姓名', '工号', '部门', '岗位', '抽取状态', admin ? '操作' : ''],
+        part.map((r) => [
+          '<strong>' + esc(r.name) + '</strong>',
+          esc(r.code),
+          esc(dept(r.dept).name),
+          esc(r.post || '—'),
+          eligible(r) ? badge('可抽取') : badge(r.active ? '部门已停用' : '已停用', 'gray'),
+          edit(r),
+        ]),
+      )
+    if (page === 'departments')
+      content = table(
+        ['部门名称', '在库人数', '可抽人数', '状态', admin ? '操作' : ''],
+        part.map((r) => [
+          esc(r.name),
+          S.people.filter((p) => p.dept === r.id).length,
+          pool(r.id).length,
+          activeBadge(r.active),
+          edit(r),
+        ]),
+      )
+    if (page === 'users')
+      content = table(
+        ['姓名', '账号', '角色', '最近登录', '状态', '操作'],
+        part.map((r) => [
+          esc(r.name),
+          esc(r.username),
+          roles[r.role],
+          date(r.lastLogin),
+          r.locked > Date.now() ? badge('已冻结', 'orange') : activeBadge(r.active),
+          (r.username === 'root' || r.id === S.me.id ? '—' : edit(r)) +
+            (r.locked > Date.now() ? button('解冻', 'unlock', '', 'link', r.id) : ''),
+        ]),
+      )
+  }
+  target.innerHTML =
+    content +
+    `<div class="pager">共 ${total} 条 ${offset ? button('上一页', 'prev', '', 'secondary') : ''} ${Math.floor(offset / size) + 1} / ${Math.ceil(total / size) || 1} ${offset + size < total ? button('下一页', 'next', '', 'secondary') : ''}</div>`
+}
+function edit(id) {
+  const r = S[page].find((v) => v.id === id) || {}
+  if (page === 'people' && !S.departments.length) return toast('请先在部门管理中新增部门')
+  modal(
+    (id ? '编辑' : '新增') + labels[page],
+    `<form id="edit" data-id="${id}">
+  ${field(page === 'departments' ? '部门名称' : '姓名', 'name', r.name, 'required maxlength="40"')}
+  ${
+    page === 'people'
+      ? field('工号', 'code', r.code, 'required maxlength="32"') +
+        select(
+          '所属部门',
+          'dept',
+          S.departments.map((d) => [d.id, d.name + (d.active ? '' : '（已停用）')]),
+          r.dept,
+        ) +
+        field('岗位（选填）', 'post', r.post, 'maxlength="40"')
+      : ''
+  }
+  ${page === 'users' ? field('登录账号', 'username', r.username, 'required maxlength="32" ' + (id ? 'readonly' : '')) + select('角色', 'role', Object.entries(roles), r.role || 'operator') + password(id ? '重置密码（留空则不修改）' : '初始密码', 'password', 'new-password', !id) + '<p>新设密码需在下次登录时修改。编辑用户会使其原有登录失效。</p>' : ''}
+  ${select(
+    '状态',
+    'active',
+    [
+      [1, '启用'],
+      [0, '停用'],
+    ],
+    r.active ?? 1,
+  )}
+  ${page === 'departments' ? '<p>停用后，该部门全部人员将暂停参与新抽取。</p>' : ''}
+  ${actions()}</form>`,
+  )
+}
+function drawPage() {
+  $('main').innerHTML =
+    title('发起抽取', button('抽取规则', 'rules', 'circle-help', 'link')) +
+    `
+  <form class="card setup" id="draw">
+  <section><h2><b>1</b>项目基本信息</h2>
+    <div class="grid three">${field('项目名称', 'name', draft.name, 'required maxlength="100" placeholder="请输入采购项目名称"')}${field('项目编号', 'code', draft.code, 'required maxlength="60" placeholder="每个项目编号仅可使用一次"')}${field('评审总人数', 'total', draft.total, 'required min="1" max="1000"', 'number')}</div>
+  </section>
+  <section><h2><b>2</b>指定评审人员 <small>选填，最多 1 人</small><input aria-label="指定评审人员" type="checkbox" name="spec" ${draft.spec ? 'checked' : ''}></h2><div id="fixed"></div></section>
+  <section><h2><b>3</b>分配随机抽取名额</h2><div id="groups"></div>
+  ${button('添加部门', 'add', 'plus', 'link')}</section>
+  <section class="foot"><div id="summary"></div>${submit('核对抽取范围', 'arrow-right')}</section></form>`
+  renderGroups()
+}
+function renderGroups() {
+  const d = draft
+  const deps = S.departments.filter((dep) => dep.active && pool(dep.id).length)
+  const choices = [['', '请选择部门'], ...deps.map((dep) => [dep.id, dep.name])]
+  $('#fixed').innerHTML = d.spec
+    ? `<div class="grid">${select('所在部门', 'department', choices, d.department)}${select('指定人员', 'fixed', [['', '请选择人员'], ...pool(d.department).map((p) => [p.id, p.name + ' · ' + p.code])], d.fixed)}</div>`
+    : ''
+  $('#groups').innerHTML = d.groups
+    .map((g, i) => {
+      const available = pool(g.dept).filter((p) => p.id !== Number(d.fixed))
+      return `<div class="group">${select(
+        '抽取部门',
+        'dept' + i,
+        choices.filter(
+          ([id]) => !id || !d.groups.some((other) => other !== g && Number(other.dept) === id),
+        ),
+        g.dept,
+      )}
+    ${field('抽取人数', 'count' + i, g.count, 'required min="1" max="1000"', 'number')}
+    <div class="availability">${g.dept ? button('可抽 ' + available.length + ' 人', 'pool', 'users', 'link', i) : '请选择有可用人员的部门'}</div>
+    ${d.groups.length > 1 ? button('移除', 'remove', 'trash-2', 'bare', i) : ''}</div>`
+    })
+    .join('')
+  $('[data-act="add"]').disabled = d.groups.length >= deps.length
+  if (!deps.length)
+    $('#groups').innerHTML += '<p class="notice">尚无可用人员，请先启用部门并添加评审人员。</p>'
+  summarize()
+}
+const assigned = () => draft.groups.reduce((n, g) => n + Number(g.count), draft.spec ? 1 : 0)
+function summarize() {
+  const left = Number(draft.total) - assigned()
+  const ready =
+    draft.groups.every(
+      (g) =>
+        g.dept &&
+        Number(g.count) > 0 &&
+        pool(g.dept).filter((p) => p.id !== Number(draft.fixed)).length >= Number(g.count),
+    ) &&
+    (!draft.spec || draft.fixed)
+  $('#summary').innerHTML =
+    `总计 <strong>${Number(draft.total)}</strong> 人　指定 ${draft.spec ? 1 : 0} 人　随机 ${assigned() - (draft.spec ? 1 : 0)} 人　${left ? badge((left > 0 ? '待分配 ' : '超出 ') + Math.abs(left) + ' 人', 'orange') : ready ? badge('名额已分配') : badge('待核对人员', 'orange')}`
+}
+function review() {
+  const d = draft
+  if (assigned() !== Number(d.total)) return toast('请按评审总人数分配名额')
+  const f = S.people.find((p) => p.id === Number(d.fixed))
+  const rows = []
+  for (const g of d.groups) {
+    const group = dept(Number(g.dept)),
+      people = pool(g.dept).filter((p) => p !== f)
+    if (people.length < Number(g.count)) return toast(group.name + '可抽人数不足')
+    rows.push([esc(group.name), people.length, g.count, esc(people.map((p) => p.name).join('、'))])
+  }
+  modal(
+    '核对抽取范围',
+    `<form id="confirm"><h3>${esc(d.name)} · ${esc(d.code)}</h3>
+  <p>共 ${d.total} 人，${f ? '指定 ' + esc(dept(f.dept).name + ' · ' + f.name + '（' + f.code + '）') : '全部随机抽取'}</p>
+  ${table(['部门', '可抽人数', '名额', '候选人员'], rows)}
+  <div class="notice">确认后将锁定名单和名额，项目编号不可重复使用。请核对无误后继续。</div>
+  ${actions('确认并锁定')}</form>`,
+    true,
+  )
+}
+const rules = `<div class="prose"><h3>1　确定抽取范围</h3><p>可指定 1 名评审人员，其余按部门分配，至少随机抽取 1 人。停用人员、停用部门和已指定人员不参与随机抽取。</p>
+<h3>2　锁定候选名单</h3><p>按人员库内部编号从小到大固定名单。服务器生成 256 位随机种子，先公布与名单绑定的 SHA-256 承诺值。可在执行前复制留存。</p>
+<h3>3　执行与复核</h3><p>点击执行时，浏览器再生成 256 位随机数。系统合并双方随机输入，使用 HMAC-SHA256 生成随机值，按部门依次等概率抽取，命中后移出候选池。执行后公布双方随机值和每一步的命中位置，可导出凭证离线复算。</p></div>`
+function showRecord(r) {
+  record = r
+  const s = r.snapshot
+  const fixed = s.fixed
+  const pending = !r.finished
+  const results = r.results
+    ? table(
+        ['姓名', '工号', '部门', '岗位', '产生方式', '命中位置'],
+        r.results.map((p) => [
+          '<strong>' + esc(p.name) + '</strong>',
+          esc(p.code),
+          esc(p.department),
+          esc(p.post || '—'),
+          badge(p.method, p.method === '指定' ? 'orange' : 'blue'),
+          p.size ? p.index + ' / ' + p.size : '—',
+        ]),
+      )
+    : ''
+  modal(
+    pending ? '执行随机抽取' : r.reason ? '作废记录' : '抽取结果',
+    `
+    <div class="result-title"><h2>${esc(s.name)}</h2>${badge(status(r), r.reason ? 'gray' : pending ? 'orange' : 'green')}</div>
+    <p>${esc(s.code)}　·　${s.total} 人　·　${esc(s.actor)}　·　${date(s.created)} 发起</p>
+    ${r.reason ? '<p>作废原因　' + esc(r.reason) + '</p>' : ''}
+    ${r.finished ? '<p>' + date(r.finished) + (r.reason ? ' 作废' : ' 完成抽取') + '</p>' : ''}
+    ${results}
+    ${r.results ? `<div class="notice">${icon('shield-check')}${r.verified ? '承诺值与抽取结果复算一致' : '校验失败，请联系管理员'}。命中位置为本轮排序中的序号 / 本轮剩余人数。 <a href="/verify.html" download>下载离线复核工具</a></div>` : ''}
+    ${fixed ? '<p>指定人员　' + esc(fixed.department + ' · ' + fixed.name + '（' + fixed.code + '）') + '</p>' : ''}
+    <details ${pending ? 'open' : ''}><summary>已锁定的候选名单</summary>${s.groups.map((g) => `<h4>${esc(g.department)}　${g.pool.length} 人中抽取 ${g.count} 人</h4><p>${g.pool.map((p) => esc(p.name + '（' + p.code + '）')).join('、')}</p>`).join('')}</details>
+    <details ${pending ? 'open' : ''}><summary>抽取校验信息</summary>
+    <p>服务器承诺值 <button class="link" data-act="copy">复制</button></p><code>${r.commit}</code>
+    ${r.finished ? '<p>服务器种子</p><code>' + r.seed + '</code>' : ''}
+    ${r.nonce ? '<p>浏览器随机数</p><code>' + r.nonce + '</code>' : ''}
+    ${
+      r.results
+        ? table(
+            ['部门', '计数器', '随机值', '命中序号', '抽中人员'],
+            r.results
+              .filter((p) => p.size)
+              .map((p) => [esc(p.department), p.counter, p.word, p.index, esc(p.name)]),
+          )
+        : ''
+    }
+    </details>
+    ${pending ? '<p>可先复制承诺值留存。执行时浏览器将生成随机数，结果一次生成，不可重抽。</p>' : ''}
+    <div class="actions">${pending && admin ? button('作废', 'void', '', 'danger') : ''}${button('关闭', 'close', '', 'secondary')}
+    ${pending ? (r.uid === S.me.id && canDraw ? button('执行抽取', 'finish', 'shuffle') : '') : button('导出凭证', 'export', 'download')}</div>`,
+    true,
+  )
+}
+function logDetails(id) {
+  const r = logs.items.find((v) => v.id === id)
+  modal(
+    '日志详情',
+    `<h3>${esc(r.action)}</h3><p>${date(r.time)}　${esc(r.actor)}　${esc(r.ip)}</p><pre>${esc(JSON.stringify(JSON.parse(r.detail), null, 2))}</pre><p>上条摘要</p><code>${r.prev}</code><p>本条摘要</p><code>${r.hash}</code>`,
+    true,
+  )
+}
+async function handle(btn) {
+  const id = Number(btn.dataset.id)
+  const act = btn.dataset.act
+  if (act !== 'profile' && $('#profile')) $('#profile').hidden = true
+  switch (act) {
+    case 'menu':
+      return $('aside').classList.toggle('open')
+    case 'profile':
+      return ($('#profile').hidden = !$('#profile').hidden)
+    case 'eye': {
+      const input = btn.previousElementSibling
+      input.type = input.type === 'text' ? 'password' : 'text'
+      btn.innerHTML = icon(input.type === 'text' ? 'eye' : 'eye-off')
+      return
+    }
+    case 'password':
+      return modal(
+        '修改密码',
+        '<form id="password">' +
+          password('原密码', 'old', 'current-password') +
+          password('新密码', 'password') +
+          password('确认新密码', 'repeat') +
+          actions() +
+          '</form>',
+      )
+    case 'logout':
+      await api('logout')
+      history.replaceState(null, '', '/')
+      return login()
+    case 'new':
+      return go('draw')
+    case 'history':
+      return go('records')
+    case 'close':
+      return close()
+    case 'rules':
+      return modal('抽取规则', rules)
+    case 'batch':
+      return modal(
+        '批量导入评审人员',
+        `<form id="batch"><p>从 Excel 复制以下四列，粘贴时不含表头。部门需已建好，工号不得重复，每次最多 500 人。任一行有误时整批不导入。</p><label>工号　姓名　部门　岗位（可选）<textarea name="rows" rows="9" required placeholder="请在此粘贴表格数据"></textarea></label>${actions('确认导入')}</form>`,
+        true,
+      )
+    case 'edit':
+      return edit(id)
+    case 'unlock':
+      await api('unlock', { id })
+      await refresh()
+      await renderList()
+      return toast('账号已解冻')
+    case 'next':
+    case 'prev':
+      offset += (act === 'next' ? 1 : -1) * (page === 'logs' ? 20 : 12)
+      return renderList()
+    case 'reset':
+      await refresh()
+      return route()
+    case 'log':
+      return logDetails(id)
+    case 'chain': {
+      const result = await api('chain')
+      return modal(
+        '日志链校验',
+        result.ok
+          ? `<h3>已通过 ${result.count} 条日志校验</h3><p>本次校验前的末条摘要，可另行留存比对。</p><code>${result.head}</code>`
+          : '校验失败，异常序号 ' + result.id,
+      )
+    }
+    case 'pool':
+      return modal(
+        '可抽取人员',
+        table(
+          ['姓名', '工号', '岗位'],
+          pool(draft.groups[id].dept)
+            .filter((p) => p.id !== Number(draft.fixed))
+            .map((p) => [esc(p.name), esc(p.code), esc(p.post)]),
+        ),
+      )
+    case 'add':
+      draft.groups.push({ dept: '', count: Math.max(1, draft.total - assigned()) })
+      return renderGroups()
+    case 'remove':
+      draft.groups.splice(id, 1)
+      return renderGroups()
+    case 'record':
+      return showRecord(await api('record', { id }))
+    case 'copy':
+      try {
+        await navigator.clipboard.writeText(record.commit)
+        toast('已复制承诺值')
+      } catch {
+        toast('请手动选中并复制承诺值')
+      }
+      return
+    case 'finish': {
+      const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), (v) =>
+        v.toString(16).padStart(2, '0'),
+      ).join('')
+      const result = await api('finish', { id: record.id, nonce })
+      await refresh()
+      await route()
+      showRecord(result)
+      return
+    }
+    case 'void':
+      return modal(
+        '作废待抽取项目',
+        `<form id="void"><p>作废后无法继续抽取，项目编号和操作记录将保留。</p>${field('作废原因', 'reason', '', 'required minlength="4" maxlength="200"')}${actions('确认作废')}</form>`,
+      )
+    case 'export': {
+      const data = await api('export', { id: record.id })
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(
+        new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }),
+      )
+      link.download = '抽取凭证-' + data.snapshot.code + '.json'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 2000)
+      return
+    }
+  }
+}
+async function formSubmit(form) {
+  const b = Object.fromEntries(new FormData(form))
+  switch (form.id) {
+    case 'login':
+      await api('login', b)
+      if (await refresh()) await route()
+      break
+    case 'password':
+      if (b.password !== b.repeat) throw Error('两次输入的新密码不一致')
+      await api('password', { old: b.old, password: b.password })
+      close()
+      if (await refresh()) await route()
+      toast('密码已修改')
+      break
+    case 'edit':
+      await api('save', {
+        ...b,
+        id: Number(form.dataset.id),
+        table: page,
+        active: b.active === '1',
+        dept: Number(b.dept),
+      })
+      await refresh()
+      close()
+      await renderList()
+      toast('已保存')
+      break
+    case 'batch': {
+      const rows = b.rows
+        .split(/\r?\n/)
+        .filter((line) => line.trim())
+        .map((line) => line.split('\t'))
+      const result = await api('batch', { rows })
+      await refresh()
+      await route()
+      toast('已导入 ' + result.count + ' 人')
+      break
+    }
+    case 'search':
+      q = b.q.trim()
+      filter = b.filter
+      offset = 0
+      await refresh()
+      await renderList()
+      break
+    case 'draw':
+      return review()
+    case 'confirm': {
+      const result = await api('lock', {
+        revision: S.revision,
+        name: draft.name,
+        code: draft.code,
+        total: Number(draft.total),
+        fixed: Number(draft.fixed),
+        groups: draft.groups.map((g) => ({ dept: Number(g.dept), count: Number(g.count) })),
+      })
+      history.replaceState(null, '', '#records')
+      await refresh()
+      await route()
+      showRecord({ ...result, uid: S.me.id })
+      break
+    }
+    case 'void':
+      await api('void', { id: record.id, reason: b.reason })
+      await refresh()
+      await route()
+      toast('已作废')
+      break
+  }
+}
+document.addEventListener('input', (e) => {
+  const el = e.target
+  if (el.form?.id !== 'draw') return
+  const name = el.name
+  if (name.startsWith('count')) draft.groups[Number(name.slice(5))].count = el.value
+  else if (name.startsWith('dept')) draft.groups[Number(name.slice(4))].dept = el.value
+  else if (name === 'spec') {
+    draft.spec = el.checked
+    draft.fixed = draft.department = ''
+  } else {
+    draft[name] = el.value
+    if (name === 'department') draft.fixed = ''
+  }
+  if (['spec', 'total'].includes(name) && draft.groups.length === 1) {
+    draft.groups[0].count = Math.max(1, draft.total - (draft.spec ? 1 : 0))
+    $('[name="count0"]').value = draft.groups[0].count
+  }
+  if (el.tagName === 'SELECT' || name === 'spec') renderGroups()
+  else summarize()
+})
+document.addEventListener('submit', async (e) => {
+  e.preventDefault()
+  const btn = e.submitter
+  if (btn) btn.disabled = true
+  try {
+    await formSubmit(e.target)
+  } catch (err) {
+    const msg = e.target.querySelector('.error')
+    if (msg && msg.isConnected) msg.textContent = err.message
+    else toast(err.message)
+  } finally {
+    if (btn) btn.disabled = false
+  }
+})
+document.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-act]')
+  if (!e.target.closest('.account') && $('#profile')) $('#profile').hidden = true
+  if (e.target.closest('aside a')) $('aside').classList.remove('open')
+  if (!btn || btn.disabled) return
+  btn.disabled = true
+  try {
+    await handle(btn)
+  } catch (err) {
+    toast(err.message)
+  } finally {
+    btn.disabled = false
+  }
+})
+dialog.addEventListener('cancel', () => document.body.append($('#toast')))
+window.addEventListener('hashchange', async () => {
+  if (!S) return
+  try {
+    if (await refresh()) await route()
+  } catch (e) {
+    toast(e.message)
+  }
+})
+try {
+  if (await refresh()) await route()
+} catch (e) {
+  if (e.message !== '请登录') {
+    login()
+    toast('无法连接服务，请检查网络')
+  }
+}

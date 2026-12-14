@@ -1,0 +1,165 @@
+import { DatabaseSync } from 'node:sqlite'
+import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { scryptSync, randomBytes, timingSafeEqual, scrypt } from 'node:crypto'
+import { promisify } from 'node:util'
+import { digest, verify, secret, commitment, draw } from './draw.js'
+
+export const folder = resolve(process.env.DATA_DIR || 'data/live')
+process.umask(0o077)
+mkdirSync(folder, { recursive: true, mode: 0o700 })
+export const db = new DatabaseSync(join(folder, 'platform.sqlite'))
+export const run = (sql, ...p) => db.prepare(sql).run(...p)
+export const one = (sql, ...p) => db.prepare(sql).get(...p)
+export const all = (sql, ...p) => db.prepare(sql).all(...p)
+export function transaction(fn) {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const out = fn()
+    db.exec('COMMIT')
+    return out
+  } catch (e) {
+    db.exec('ROLLBACK')
+    throw e
+  }
+}
+db.exec(`
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+PRAGMA busy_timeout=5000;
+CREATE TABLE IF NOT EXISTS users(
+ id INTEGER PRIMARY KEY,username TEXT UNIQUE NOT NULL COLLATE NOCASE,name TEXT NOT NULL,
+ role TEXT NOT NULL,password TEXT NOT NULL,active INTEGER DEFAULT 1,failures INTEGER DEFAULT 0,
+ locked INTEGER DEFAULT 0,mustChange INTEGER DEFAULT 0, lastLogin INTEGER);
+CREATE TABLE IF NOT EXISTS sessions(
+ token TEXT PRIMARY KEY,uid INTEGER REFERENCES users(id),expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS departments(
+ id INTEGER PRIMARY KEY,name TEXT UNIQUE NOT NULL,active INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS people(
+ id INTEGER PRIMARY KEY,code TEXT UNIQUE NOT NULL COLLATE NOCASE,name TEXT NOT NULL,
+ dept INTEGER NOT NULL REFERENCES departments(id),post TEXT NOT NULL,active INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS records(
+ id INTEGER PRIMARY KEY,code TEXT UNIQUE NOT NULL COLLATE NOCASE,uid INTEGER REFERENCES users(id),
+ snapshot TEXT NOT NULL,seed TEXT NOT NULL,stamp TEXT NOT NULL,created INTEGER NOT NULL,
+ nonce TEXT,results TEXT,finished INTEGER,reason TEXT);
+CREATE TABLE IF NOT EXISTS logs(
+ id INTEGER PRIMARY KEY,time INTEGER,actor TEXT,ip TEXT,action TEXT,detail TEXT,prev TEXT,hash TEXT);
+CREATE TRIGGER IF NOT EXISTS no_delete_log BEFORE DELETE ON logs BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER IF NOT EXISTS no_edit_log BEFORE UPDATE ON logs BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER IF NOT EXISTS no_delete_draw BEFORE DELETE ON records BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER IF NOT EXISTS frozen BEFORE UPDATE ON records
+WHEN OLD.finished IS NOT NULL OR OLD.snapshot!=NEW.snapshot OR OLD.seed!=NEW.seed OR OLD.stamp!=NEW.stamp
+ OR OLD.uid!=NEW.uid OR OLD.code!=NEW.code OR OLD.created!=NEW.created OR OLD.id!=NEW.id
+ BEGIN SELECT RAISE(ABORT,'immutable'); END;
+`)
+export function audit(ctx, action, detail = {}) {
+  const prev = one('SELECT hash FROM logs ORDER BY id DESC LIMIT 1')?.hash || '0'.repeat(64)
+  const data = [Date.now(), ctx.actor, ctx.ip, action, JSON.stringify(detail), prev]
+  run(
+    'INSERT INTO logs(time,actor,ip,action,detail,prev,hash) VALUES(?,?,?,?,?,?,?)',
+    ...data,
+    digest(data),
+  )
+}
+export function checkChain() {
+  let prev = '0'.repeat(64),
+    count = 0
+  for (const { id, time, actor, ip, action, detail, prev: p, hash } of db
+    .prepare('SELECT * FROM logs ORDER BY id')
+    .iterate()) {
+    if (p !== prev || digest([time, actor, ip, action, detail, p]) !== hash || ++count !== id)
+      return { ok: false, id }
+    prev = hash
+  }
+  return { ok: true, count, head: prev }
+}
+
+const opts = { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 }
+const derive = promisify(scrypt)
+export async function encode(password, salt = secret()) {
+  return salt + ':' + (await derive(password, salt, 64, opts)).toString('hex')
+}
+export async function match(password, encoded) {
+  const actual = await encode(password, encoded.split(':')[0])
+  return timingSafeEqual(Buffer.from(actual), Buffer.from(encoded))
+}
+export const initialFile = join(folder, 'root-initial.txt')
+const system = { actor: 'system', ip: 'local' }
+if (!one('SELECT id FROM users LIMIT 1')) {
+  const password = randomBytes(18).toString('base64url')
+  const salt = secret(),
+    encoded = salt + ':' + scryptSync(password, salt, 64, opts).toString('hex')
+  transaction(() => {
+    run(
+      'INSERT INTO users(username,name,role,password,mustChange) VALUES(?,?,?,?,?)',
+      'root',
+      '系统管理员',
+      'admin',
+      encoded,
+      1,
+    )
+    audit(system, '初始化管理员', { username: 'root' })
+    writeFileSync(initialFile, password + '\n', { mode: 0o600, flag: 'wx' })
+  })
+  console.log('root 初始密码文件', initialFile)
+}
+export function removeInitial() {
+  try {
+    rmSync(initialFile, { force: true })
+  } catch {
+    console.warn('请手动删除初始密码文件', initialFile)
+  }
+}
+
+export function lock(ctx, snapshot) {
+  const seed = secret(),
+    stamp = commitment(snapshot, seed)
+  const { lastInsertRowid: id } = run(
+    'INSERT INTO records(code,uid,snapshot,seed,stamp,created) VALUES(?,?,?,?,?,?)',
+    snapshot.code,
+    ctx.user.id,
+    JSON.stringify(snapshot),
+    seed,
+    stamp,
+    snapshot.created,
+  )
+  audit(ctx, '锁定抽取范围', { id, snapshot, commit: stamp })
+  return id
+}
+export function finish(ctx, r, nonce) {
+  const snapshot = JSON.parse(r.snapshot)
+  const results = draw(snapshot, r.seed, nonce)
+  const finished = Date.now()
+  run(
+    'UPDATE records SET nonce=?,results=?,finished=? WHERE id=? AND finished IS NULL',
+    nonce,
+    JSON.stringify(results),
+    finished,
+    r.id,
+  )
+  audit(ctx, '执行随机抽取', {
+    id: r.id,
+    code: r.code,
+    commit: r.stamp,
+    nonce,
+    seed: r.seed,
+    results,
+    finished,
+  })
+}
+export function report(r) {
+  const data = {
+    id: r.id,
+    snapshot: JSON.parse(r.snapshot),
+    commit: r.stamp,
+    finished: r.finished,
+    reason: r.reason,
+  }
+  if (r.finished) data.seed = r.seed
+  if (r.results) {
+    data.results = JSON.parse(r.results)
+    data.nonce = r.nonce
+    data.verified = verify(data)
+  }
+  return data
+}

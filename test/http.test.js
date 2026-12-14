@@ -1,0 +1,151 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtempSync, readFileSync, rmSync, existsSync, mkdirSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { secret, verify } from '../draw.js'
+
+test('从空库验证授权、名单锁定、抽取复算和审计', async (t) => {
+  mkdirSync('data', { recursive: true })
+  const dir = mkdtempSync('data/test-')
+  const child = spawn(process.execPath, ['server.js'], {
+    env: { ...process.env, DATA_DIR: dir, PORT: '0', SECURE_COOKIE: '0' },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  t.after(async () => {
+    if (child.exitCode === null) {
+      child.kill()
+      await once(child, 'exit')
+    }
+    rmSync(dir, { recursive: true, force: true })
+  })
+  let url
+  for await (const line of child.stdout) {
+    url = String(line).match(/http:\/\/127.0.0.1:\d+/)?.[0]
+    if (url) break
+  }
+  assert.ok(url)
+  function client() {
+    let cookie = ''
+    return async (path, b = {}, status = 200) => {
+      const res = await fetch(url + '/api/' + path, {
+        method: 'POST',
+        body: JSON.stringify(b),
+        headers: { cookie, 'Content-Type': 'application/json', 'X-PRP': '1' },
+      })
+      if (res.headers.has('set-cookie')) cookie = res.headers.get('set-cookie').split(';')[0]
+      const result = await res.json()
+      assert.equal(res.status, status, path + ' ' + JSON.stringify(result).slice(0, 160))
+      return result
+    }
+  }
+  const admin = client(),
+    op = client(),
+    aud = client(),
+    pwd = secret(),
+    next = secret()
+  const first = dir + '/root-initial.txt'
+  const old = readFileSync(first, 'utf8').trim()
+  await t.test('强制首次改密，禁用越权读取和静态文件泄露', async () => {
+    assert.deepEqual(await admin('state'), {})
+    assert.equal((await fetch(url + '/data/live/root-initial.txt')).status, 404)
+    assert.equal((await admin('login', { username: 'root', password: old })).mustChange, 1)
+    assert.equal((await admin('state')).people, undefined)
+    await admin('logs', {}, 403)
+    await admin('password', { old, password: pwd })
+    assert.ok(!existsSync(first))
+    await admin('save', { table: 'users', id: 1, name: '停用', active: false }, 400)
+    for (const role of ['operator', 'auditor']) {
+      await admin('save', { table: 'users', name: role, username: role, role, password: pwd })
+    }
+  })
+  await t.test('连续错误五次冻结，管理员解冻，抽取与审计职责分离', async () => {
+    for (let i = 0; i < 5; i++) {
+      const r = await op('login', { username: 'operator', password: 'wrong' }, 400)
+      if (i === 4) assert.match(r.error, /冻结/)
+    }
+    assert.match((await op('login', { username: 'operator', password: pwd }, 400)).error, /冻结/)
+    await admin('unlock', { id: 2 })
+    for (const [fn, username] of [
+      [op, 'operator'],
+      [aud, 'auditor'],
+    ]) {
+      await fn('login', { username, password: pwd })
+      await fn('password', { old: pwd, password: next })
+      await fn('save', { table: 'people' }, 403)
+    }
+    await op('logs', {}, 403)
+    await aud('lock', {}, 403)
+  })
+  const config = {
+    code: 'A1',
+    name: '采购测试',
+    total: 4,
+    fixed: 1,
+    groups: [
+      { dept: 1, count: 2 },
+      { dept: 2, count: 1 },
+    ],
+  }
+  let id, commit
+  await t.test('批量导入回滚，名额校验，排除指定人员，快照锁定', async () => {
+    for (const name of ['甲', '乙']) await admin('save', { table: 'departments', name })
+    const rows = ['甲', '甲', '甲', '乙', '乙'].map((d, i) => ['E' + i, '候选' + i, d, '经理'])
+    await admin('batch', { rows: [...rows, rows[0]] }, 400)
+    assert.equal((await admin('state')).people.length, 0)
+    await admin('batch', { rows })
+    config.revision = (await op('state')).revision
+    await op('lock', { ...config, total: 3 }, 400)
+    await op('lock', { ...config, groups: [{ dept: 1, count: 3 }] }, 400)
+    const r = await op('lock', config)
+    id = r.id
+    commit = r.commit
+    assert.equal(r.seed, undefined)
+    assert.equal(r.snapshot.groups[0].pool.length, 2)
+    assert.ok(!r.snapshot.groups[0].pool.some((p) => p.id === 1))
+    await op('lock', { ...config, code: 'a1' }, 409)
+    await admin('save', { id: 1, name: '变更', table: 'departments', active: false })
+    await op('lock', { ...config, code: 'A2' }, 409)
+    assert.equal((await aud('record', { id })).snapshot.groups[0].department, '甲')
+  })
+  await t.test('并发提交只能一次成功，保存后可复算，改动数据则验证失败', async () => {
+    await admin('finish', { id, nonce: secret() }, 403)
+    const results = await Promise.allSettled([
+      op('finish', { id, nonce: secret() }),
+      op('finish', { id, nonce: secret() }),
+    ])
+    assert.equal(results.filter((x) => x.status === 'fulfilled').length, 1)
+    assert.match(results.find((x) => x.status === 'rejected').reason.message, /已结束/)
+    const r = await aud('export', { id })
+    assert.equal(r.commit, commit)
+    assert.ok(verify(r))
+    assert.equal(new Set(r.results.map((p) => p.id)).size, 4)
+    assert.equal(r.results[0].method, '指定')
+    r.results[1].id = 199
+    assert.ok(!verify(r))
+    await admin('void', { id, reason: '已完成不能作废' }, 409)
+  })
+  await t.test('待抽取作废、日志校验、禁止修改和删除历史', async () => {
+    const data = await admin('state')
+    const r = await op('lock', {
+      ...config,
+      code: 'A2',
+      total: 1,
+      fixed: 0,
+      groups: [{ dept: 2, count: 1 }],
+      revision: data.revision,
+    })
+    await admin('void', { id: r.id, reason: '项目终止' })
+    await op('finish', { id: r.id, nonce: secret() }, 409)
+    assert.ok((await aud('chain')).ok)
+    const db = new DatabaseSync(dir + '/platform.sqlite')
+    assert.throws(() => db.exec('DELETE FROM logs'), /immutable/)
+    assert.throws(() => db.exec("UPDATE records SET seed='test'"), /immutable/)
+    const all = db.prepare('SELECT * FROM logs').all()
+    assert.ok(all.every((x) => !x.detail.includes(pwd) && !x.detail.includes(next)))
+    db.close()
+    await op('logout')
+    assert.deepEqual(await op('state'), {})
+  })
+})

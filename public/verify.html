@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'"
+  />
+  <title>抽取凭证离线复核</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      font:
+        15px/1.7 system-ui,
+        sans-serif;
+      color: #20324d;
+      background: #f3f7fe;
+      margin: 7vh auto;
+      padding: 0 15px;
+      max-width: 820px;
+    }
+    main {
+      background: white;
+      padding: 5%;
+      box-shadow: 0 8px 40px #2255bb0d;
+      border-radius: 14px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 25px;
+    }
+    p {
+      color: #526680;
+    }
+    label {
+      display: block;
+      margin: 22px 0 10px;
+    }
+    input {
+      display: block;
+      padding: 12px;
+      width: 100%;
+      border: 1px solid #d6e1f2;
+      border-radius: 7px;
+      margin-top: 6px;
+    }
+    button {
+      background: #245ff4;
+      padding: 11px 20px;
+      color: white;
+      border: 0;
+      border-radius: 7px;
+      font-size: 15px;
+      cursor: pointer;
+      margin-top: 12px;
+    }
+    pre {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font: inherit;
+    }
+    strong {
+      color: #07835c;
+    }
+    .bad {
+      color: #b12b36;
+    }
+  </style>
+  <main>
+    <h1>抽取凭证离线复核</h1>
+    <p>采购评审人员抽取管理平台　·　PRP-1</p>
+    <p>
+      选择平台导出的 JSON
+      文件，按锁定顺序重算每轮命中位置和结果。文件只在本机处理。此工具适用于已完成的抽取。
+    </p>
+    <form>
+      <label>抽取凭证<input id="file" type="file" accept=".json" required /></label>
+      <label
+        >抽取前留存的服务器承诺值（选填）<input
+          id="commit"
+          placeholder="未填写时仅检查文件内部一致性"
+          pattern="[0-9a-fA-F]{64}"
+      /></label>
+      <button>开始复核</button>
+    </form>
+    <p><strong id="message" role="status"></strong></p>
+    <pre id="details"></pre>
+  </main>
+  <script>
+    const $ = (s) => document.querySelector(s)
+    const message = $('#message'),
+      details = $('#details')
+    const bytes = (s) => new TextEncoder().encode(s)
+    const sha = async (s) =>
+      Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes(s))), (v) =>
+        v.toString(16).padStart(2, '0'),
+      ).join('')
+    function ensure(condition, text) {
+      if (!condition) throw Error(text)
+    }
+    $('form').oninput = () => {
+      message.textContent = details.textContent = ''
+    }
+    $('form').onsubmit = async (e) => {
+      e.preventDefault()
+      message.className = ''
+      message.textContent = '正在复核…'
+      details.textContent = ''
+      const input = $('#commit').value.toLowerCase()
+      const file = $('#file').files[0]
+      try {
+        ensure(crypto.subtle, '请在新版 Chrome 或 Edge 中本地打开本文件')
+        ensure(file.size < 32 * 1024 * 1024, '文件过大')
+        const data = JSON.parse(await file.text())
+        const { snapshot: s, seed, nonce, commit, results } = data
+        ensure(
+          !data.reason && s.version === 'PRP-1' && Array.isArray(results),
+          '需要 PRP-1 已完成项目的抽取凭证',
+        )
+        ensure(
+          [seed, nonce].every((v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)),
+          '随机输入无效',
+        )
+        const digest = await sha(JSON.stringify(s))
+        ensure((await sha('PRP-1:' + digest + ':' + seed)) === commit, '名单或服务器种子与承诺值不一致')
+        ensure(!input || input === commit, '与抽取前留存的承诺值不一致')
+        const key = await crypto.subtle.importKey(
+          'raw',
+          Uint8Array.from(seed.match(/../g), (x) => parseInt(x, 16)),
+          { name: 'HMAC', hash: 'SHA-256' },
+          false,
+          ['sign'],
+        )
+        const expected = [],
+          seen = new Set(),
+          lines = []
+        if (s.fixed) {
+          seen.add(s.fixed.id)
+          expected.push({ ...s.fixed, method: '指定' })
+          lines.push('指定　' + s.fixed.department + '　' + s.fixed.name + '（' + s.fixed.code + '）')
+        }
+        let counter = 0
+        ensure(s.groups.length > 0, '缺少随机名额')
+        for (const group of s.groups) {
+          const pool = group.pool.slice()
+          ensure(
+            Number.isInteger(group.count) && group.count >= 1 && group.count <= pool.length,
+            '名额异常',
+          )
+          for (const p of pool) {
+            ensure(!seen.has(p.id), '人员重复')
+            seen.add(p.id)
+          }
+          for (let i = 0; i < group.count; i++) {
+            const n = pool.length
+            let word
+            do {
+              const payload = ['PRP-1', digest, nonce, counter++].join(':')
+              word = new DataView(await crypto.subtle.sign('HMAC', key, bytes(payload))).getUint32(
+                0,
+                false,
+              )
+            } while (word >= 4294967296 - (4294967296 % n))
+            const index = word % n
+            const person = pool.splice(index, 1)[0]
+            expected.push({
+              ...person,
+              department: group.department,
+              method: '随机',
+              size: n,
+              index: index + 1,
+              word,
+              counter: counter - 1,
+            })
+            lines.push(
+              '随机　' +
+                group.department +
+                '　' +
+                person.name +
+                '（' +
+                person.code +
+                '）　命中第 ' +
+                (index + 1) +
+                ' / ' +
+                n +
+                ' 位',
+            )
+          }
+        }
+        ensure(
+          expected.length === s.total && JSON.stringify(expected) === JSON.stringify(results),
+          '抽取结果与复算不一致',
+        )
+        if (file !== $('#file').files[0] || input !== $('#commit').value.toLowerCase()) return
+        message.textContent = input
+          ? '承诺值与事先留存值一致，抽取结果复算通过。'
+          : '文件内部复算一致。未提供事先留存的承诺值。'
+        details.textContent = [
+          s.name + '　' + s.code,
+          s.actor + '　共 ' + s.total + ' 人',
+          '',
+          ...lines,
+          '',
+          '服务器承诺值',
+          commit,
+        ].join('\n')
+      } catch (error) {
+        message.className = 'bad'
+        message.textContent = '复核失败，' + error.message
+      }
+    }
+  </script>
+</html>
