@@ -1260,3 +1260,31 @@ textarea {
     font-size: 12px;
   }
 }
+.result-actions {
+  flex-wrap: wrap;
+}
+.image-page {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.image-page button:first-child {
+  margin-left: auto;
+}
+@media (max-width: 760px) {
+  .result-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 9px;
+  }
+  .result-actions button {
+    padding: 0 6px;
+  }
+  #toast.show {
+    white-space: normal;
+    width: max-content;
+    text-align: center;
+  }
+}

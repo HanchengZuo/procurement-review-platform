@@ -183,7 +183,8 @@ function recordsTable(rows) {
       esc(r.actor.split(' (')[0]) + (r.actor.endsWith('[root 代操作]') ? ' · root 代操作' : ''),
       date(r.created).slice(0, 16),
       badge(status(r), r.reason ? 'gray' : r.finished ? 'green' : 'orange'),
-      button(r.uid === S.me.id && !r.finished ? '继续抽取' : '查看详情', 'record', '', 'link', r.id),
+      button(r.uid === S.me.id && !r.finished ? '继续抽取' : '查看详情', 'record', '', 'link', r.id) +
+        (r.finished && !r.reason ? button('复制结果图', 'copy-result', '', 'link', r.id) : ''),
     ]),
     '暂无抽取记录',
   )
@@ -437,6 +438,175 @@ function review() {
 const rules = `<div class="prose"><h3>1　确定抽取范围</h3><p>可指定 1 名评审人员，其余按部门分配，至少随机抽取 1 人。停用人员、停用部门和已指定人员不参与随机抽取。</p>
 <h3>2　锁定候选名单</h3><p>按人员库内部编号从小到大固定名单。服务器生成 256 位随机种子，先公布与名单绑定的 SHA-256 承诺值。可在执行前复制留存。</p>
 <h3>3　执行与复核</h3><p>点击执行时，浏览器再生成 256 位随机数。系统合并双方随机输入，使用 HMAC-SHA256 生成随机值，按部门依次等概率抽取，命中后移出候选池。执行后公布双方随机值和每一步的命中位置，可导出凭证离线复算。</p></div>`
+// Size the rows from the locked result, never from today's personnel directory.
+function resultPages(r) {
+  if (!r.verified || !r.finished || r.reason || !r.results?.length)
+    throw Error('仅支持已完成且复算通过的抽取')
+  const ctx = document.createElement('canvas').getContext('2d')
+  const font = (size, bold = false) =>
+    (bold ? '600 ' : '400 ') + size + 'px "PingFang SC","Microsoft YaHei",sans-serif'
+  function wrap(value, width, size, bold = false) {
+    ctx.font = font(size, bold)
+    const lines = ['']
+    for (const char of value) {
+      const i = lines.length - 1
+      if (ctx.measureText(lines[i] + char).width > width) lines.push(char)
+      else lines[i] += char
+    }
+    return lines
+  }
+  const s = r.snapshot
+  const titleLines = wrap(s.name, 944, 42, true)
+  const codes = wrap('项目编号　' + s.code, 944, 28)
+  const header = 192 + titleLines.length * 58 + codes.length * 42
+  const pages = [{ height: 0, rows: [] }]
+  r.results.forEach((p, i) => {
+    const names = wrap(p.name, 248, 35, true)
+    const departments = wrap(p.department, 432, 33)
+    const height = Math.max(names.length, departments.length) * 46 + 42
+    let page = pages.at(-1)
+    if (page.height + height > 2200) {
+      page = { height: 0, rows: [] }
+      pages.push(page)
+    }
+    page.rows.push({ names, departments, height, index: i + 1, method: p.method })
+    page.height += height
+  })
+  function render(n) {
+    const page = pages[n]
+    const canvas = document.createElement('canvas')
+    canvas.width = 1080
+    canvas.height = header + page.height + 214
+    const c = canvas.getContext('2d')
+    const ink = '#132949',
+      gray = '#586c88',
+      blue = '#1858d8'
+    function box(x, y, w, h, color, radius = 0) {
+      c.fillStyle = color
+      c.beginPath()
+      if (radius && c.roundRect) c.roundRect(x, y, w, h, radius)
+      else c.rect(x, y, w, h)
+      c.fill()
+    }
+    function text(value, x, y, size, color = ink, bold = false, align = 'left') {
+      c.font = font(size, bold)
+      c.fillStyle = color
+      c.textAlign = align
+      c.textBaseline = 'middle'
+      c.fillText(value, x, y)
+    }
+    box(0, 0, 1080, canvas.height, '#fff')
+    const gradient = c.createLinearGradient(0, 0, 1080, 220)
+    gradient.addColorStop(0, '#1747bd')
+    gradient.addColorStop(1, '#3181f9')
+    box(0, 0, 1080, header, gradient)
+    c.strokeStyle = '#ffffff20'
+    c.lineWidth = 2
+    for (let i = 0; i < 10; i++) {
+      c.beginPath()
+      c.arc(1110, 0, 140 + i * 18, 0, Math.PI * 2)
+      c.stroke()
+    }
+    text('采购评审人员抽取结果', 64, 65, 34, '#fff', true)
+    text(
+      '共 ' +
+        s.total +
+        ' 人' +
+        (pages.length > 1 ? '   ·   第 ' + (n + 1) + ' / ' + pages.length + ' 页' : ''),
+      1016,
+      65,
+      30,
+      '#fff',
+      true,
+      'right',
+    )
+    box(64, 108, 952, 2, '#ffffff45')
+    titleLines.forEach((v, i) => text(v, 64, 166 + i * 58, 42, 'white', true))
+    codes.forEach((v, i) => text(v, 64, 168 + titleLines.length * 58 + i * 42, 28, '#e0edff'))
+    let top = header
+    box(0, top, 1080, 80, '#eef4ff')
+    for (const [v, x] of [
+      ['序号', 64],
+      ['姓名', 184],
+      ['所属部门', 456],
+      ['产生方式', 904],
+    ])
+      text(v, x, top + 40, 29, gray, true)
+    top += 80
+    for (const row of page.rows) {
+      const mid = top + row.height / 2
+      text(String(row.index).padStart(2, '0'), 68, mid, 30, gray)
+      for (const [lines, x, size] of [
+        [row.names, 184, 35],
+        [row.departments, 456, 33],
+      ]) {
+        lines.forEach((v, i) =>
+          text(v, x, mid + (i - (lines.length - 1) / 2) * 46, size, ink, x === 184),
+        )
+      }
+      const fixed = row.method === '指定'
+      box(904, mid - 26, 116, 52, fixed ? '#fff1da' : '#eaf2ff', 12)
+      text(row.method, 962, mid, 29, fixed ? '#a35b00' : blue, true, 'center')
+      top += row.height
+      box(64, top - 1, 952, 1, '#dce4ef')
+    }
+    text('抽取时间（北京时间）  ' + date(r.finished), 64, top + 48, 28, ink)
+    text(site, 64, top + 94, 25, gray)
+    text('仅供内部使用', 1016, top + 94, 25, gray, false, 'right')
+    return new Promise((resolve, reject) =>
+      canvas.toBlob(
+        (blob) => (blob ? resolve(blob) : reject(Error('结果图生成失败，请重试'))),
+        'image/png',
+      ),
+    )
+  }
+  return { render, count: pages.length }
+}
+function savePNG(blob, id, n) {
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(blob)
+  link.download = '评审抽取结果-' + id + '-' + (n + 1) + '.png'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+}
+async function shareResult(id, download = false, n = null) {
+  // Pass a pending Blob to ClipboardItem during the click, including on Safari.
+  const source = dialog.open && record?.id === id ? Promise.resolve(record) : api('record', { id })
+  const pages = source.then(resultPages)
+  const png = pages.then((p) => {
+    if (p.count > 1 && n === null) throw Error('分页')
+    return p.render(n ?? 0)
+  })
+  try {
+    if (download) {
+      savePNG(await png, id, n ?? 0)
+      return
+    }
+    if (!navigator.clipboard?.write || !window.ClipboardItem) throw Error('无法复制')
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+    toast('结果图已复制，可直接粘贴到聊天窗口')
+  } catch {
+    const blob = await png.catch(() => null)
+    const p = await pages
+    if (p.count > 1 && n === null) {
+      record = await source
+      modal(
+        '分图发送',
+        `<p>名单较长，已按顺序分成 ${p.count} 张，每张都标有页码。</p>` +
+          Array.from(
+            { length: p.count },
+            (_, i) =>
+              `<div class="image-page">第 ${i + 1} 张 ${button('复制', 'copy-page', 'copy', 'link', i)}${button('下载', 'save-page', 'download', 'link', i)}</div>`,
+          ).join(''),
+      )
+      return
+    }
+    if (!blob) throw Error('结果图生成失败，请重试')
+    savePNG(blob, id, n ?? 0)
+    toast('浏览器未允许复制，已改为下载 PNG 图片')
+  }
+}
+
 function showRecord(r) {
   record = r
   const s = r.snapshot
@@ -482,8 +652,9 @@ function showRecord(r) {
     }
     </details>
     ${pending ? '<p>可先复制承诺值留存。执行时浏览器将生成随机数，结果一次生成，不可重抽。</p>' : ''}
-    <div class="actions">${pending && admin ? button('作废', 'void', '', 'danger') : ''}${button('关闭', 'close', '', 'secondary')}
-    ${pending ? (r.uid === S.me.id && canDraw ? button('执行抽取', 'finish', 'shuffle') : '') : button('导出凭证', 'export', 'download')}</div>`,
+    <div class="actions result-actions">${pending && admin ? button('作废', 'void', '', 'danger') : ''}${button('关闭', 'close', '', 'secondary')}
+    ${pending ? (r.uid === S.me.id && canDraw ? button('执行抽取', 'finish', 'shuffle') : '') : button('导出凭证', 'export', 'download', 'secondary')}
+    ${r.verified ? button('下载图片', 'save-result', 'download', 'secondary', r.id) + button('复制结果图', 'copy-result', 'copy', 'primary', r.id) : ''}</div>`,
     true,
   )
 }
@@ -602,6 +773,12 @@ async function handle(btn) {
     case 'remove':
       draft.groups.splice(id, 1)
       return renderGroups()
+    case 'copy-result':
+    case 'save-result':
+      return shareResult(id, act === 'save-result')
+    case 'copy-page':
+    case 'save-page':
+      return shareResult(record.id, act === 'save-page', id)
     case 'record':
       return showRecord(await api('record', { id }))
     case 'copy':

@@ -92,6 +92,37 @@ try {
     await click(selector)
     await (await promise).saveAs(dir + '/' + file)
   }
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url })
+  async function checkImage(selector) {
+    await page.evaluate(() => {
+      document.querySelector('#toast').textContent = ''
+      window.pastedImage = null
+      document.addEventListener(
+        'paste',
+        async (event) => {
+          event.preventDefault()
+          const [blob] = event.clipboardData.files
+          if (blob?.type === 'image/png') {
+            const image = await createImageBitmap(blob)
+            window.pastedImage = [image.width, image.height]
+          }
+        },
+        { once: true },
+      )
+    })
+    await click(selector)
+    await page.waitForFunction(() =>
+      document.querySelector('#toast').textContent.includes('结果图已复制'),
+    )
+    await page.keyboard.press('ControlOrMeta+v')
+    await page.waitForFunction(() => window.pastedImage)
+    const dimensions = await page.evaluate(() => window.pastedImage)
+    assert.equal(dimensions[0], 1080)
+    assert.ok(dimensions[1] > 850)
+  }
+  await checkImage('dialog [data-act=copy-result]')
+  await download('dialog [data-act=save-result]', 'image.png')
+  assert.equal(readFileSync(dir + '/image.png').toString('ascii', 1, 4), 'PNG')
   await download('dialog [data-act=export]', 'report.json')
   await download('dialog a[download]', 'verify.html')
   const data = JSON.parse(readFileSync(dir + '/report.json'))
@@ -101,6 +132,12 @@ try {
   assert.equal(data.results[0].id, 1)
   assert.equal(data.results.filter((p) => p.department === '采购管理部').length, 2)
   await act('close')
+  await checkImage('main [data-act=copy-result]')
+  await page.evaluate(() =>
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }),
+  )
+  await download('main [data-act=copy-result]', 'fallback.png')
+  assert.deepEqual(readFileSync(dir + '/fallback.png'), readFileSync(dir + '/image.png'))
   await page.setViewportSize({ width: 390, height: 844 })
   await act('menu')
   await click('a[href="#logs"]')
