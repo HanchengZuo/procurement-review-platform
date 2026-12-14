@@ -1,5 +1,8 @@
-"""Build a portable Windows x64 ZIP from a pinned and verified official runtime."""
+"""Build a portable Windows x64 EXE from a pinned and verified official runtime."""
 import hashlib
+import os
+import subprocess
+import shutil
 import json
 from pathlib import Path
 from urllib.request import urlopen
@@ -16,15 +19,19 @@ if not cache.exists():
         cache.write_bytes(response.read())
 if hashlib.sha256(cache.read_bytes()).hexdigest() != expected:
     raise ValueError('Windows runtime hash mismatch')
-commands = {
-    '01 启动平台': 'start', '02 停止平台': 'stop', '03 查看访问地址': 'address',
-    '04 一键备份': 'backup', '05 一键迁移': 'migrate', '06 一键恢复': 'restore',
-    '07 从旧版升级': 'upgrade', '08 解除旧机停用': 'resume',
-    '09 设置登录后自启':'autostart', '10 关闭登录后自启':'disable'
-}
-output = base / 'dist' / f'PRP-{version}-Win10-x64.zip'
-output.parent.mkdir(exist_ok=True)
-prefix = f'PRP-{version}/'
+desktop=base/'desktop'
+go=shutil.which('go') or str(base/'.checks'/'go'/'bin'/'go')
+env=dict(os.environ,GOOS='windows',GOARCH='amd64',CGO_ENABLED='0')
+if (base/'.checks'/'go').exists():
+    env.update(GOPATH=str(base/'.checks'/'gopath'),GOCACHE=str(base/'.checks'/'gocache'))
+def go_output(*args):
+    return subprocess.check_output([go,*args],cwd=desktop,env=env,text=True).strip()
+rsrc = Path(go_output('env','GOPATH'))/'bin'/('rsrc.exe' if os.name=='nt' else 'rsrc')
+if not rsrc.exists():
+    subprocess.run([go,'install','github.com/akavel/rsrc@v0.10.2'],cwd=desktop,env={k:v for k,v in env.items() if k not in ['GOOS','GOARCH']},check=True)
+subprocess.run([rsrc,'-arch','amd64','-ico','app.ico','-manifest','app.manifest','-o','resources_windows_amd64.syso'],cwd=desktop,check=True)
+output = desktop/'bundle.zip'
+prefix=''
 with ZipFile(output, 'w', ZIP_DEFLATED, compresslevel=6) as out:
     with ZipFile(cache) as runtime:
         for name in ('node.exe', 'LICENSE'):
@@ -35,16 +42,23 @@ with ZipFile(output, 'w', ZIP_DEFLATED, compresslevel=6) as out:
                  'public/verify.html','public/index.html','public/style.css','public/app.js',
                  'public/icons.svg','public/art.svg','public/logo.svg','public/LUCIDE-LICENSE.txt'):
         out.write(base/path,prefix+'app/'+path)
-    for title, command in commands.items():
-        lines = ['@echo off','setlocal DisableDelayedExpansion','chcp 65001 >nul',
-                 'cd /d "%~dp0" || exit /b 1',
-                 f'"runtime\\node.exe" "app\\scripts\\portable.js" {command} "%~1"',
-                 'set "result=%errorlevel%"','pause','exit /b %result%','']
-        out.writestr(prefix+title+'.bat','\r\n'.join(lines))
+    out.write(desktop/'app.ico','app.ico')
+    out.write(Path(go_output('env','GOROOT'))/'LICENSE','licenses/go.txt')
+    modules=go_output('list','-m','-f','{{if not .Main}}{{.Dir}}{{end}}','all').splitlines()
+    for dep in modules:
+        folder=Path(dep)
+        lic=next(folder.glob('LICENSE*'))
+        out.write(lic,'licenses/'+folder.name.split('@')[0]+'.txt')
     guide = (base/'deploy'/'windows.txt').read_text()
     out.writestr(prefix+'使用说明.txt',guide.replace('\n','\r\n').encode('utf-8-sig'))
 with ZipFile(output) as check:
     assert not check.testzip()
-summary = hashlib.sha256(output.read_bytes()).hexdigest()+'  '+output.name
+target=base/'dist'/'采购评审人员抽取管理平台.exe'
+target.parent.mkdir(exist_ok=True)
+subprocess.run([go,'build','-trimpath','-buildvcs=false','-ldflags',f'-s -w -H windowsgui -X main.version={version}','-o',str(target),'.'],cwd=desktop,env=env,check=True)
+footer='PRP-WIN64 '+version+' '+hashlib.sha256(target.read_bytes()).hexdigest()
+with target.open('ab') as f:
+    f.write(footer.ljust(128).encode())
+summary=hashlib.sha256(target.read_bytes()).hexdigest()+'  '+target.name
 print(summary)
-output.with_suffix('.zip.sha256').write_text(summary+'\n')
+target.with_suffix('.exe.sha256').write_text(summary+'\n')

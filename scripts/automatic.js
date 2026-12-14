@@ -28,11 +28,12 @@ export function automatic(root, db) {
   async function run() {
     const record = db.prepare("SELECT max(id) id FROM logs WHERE action='执行随机抽取'").get().id || 0
     const daily = due(Date.now(), cfg.dailyHour)
-    const kind = record > last.record ? 'draw' : daily > last.daily ? 'daily' : ''
+    const kind =
+      cfg.draw && record > last.record ? 'draw' : cfg.daily && daily > last.daily ? 'daily' : ''
     if (kind) {
       const file = await snapshot(root, kind)
       atomic(join(pending, file.split(/[\\/]/).pop()), '')
-      const next = { daily, record, time: Date.now() }
+      const next = { daily: cfg.daily ? daily : last.daily, record, time: Date.now() }
       atomic(state, JSON.stringify(next))
       last = next
       prune(root, cfg.keepDays)
@@ -63,7 +64,14 @@ export function automatic(root, db) {
   queue()
   return {
     queue,
-    status: () => ({ time: last.time, failed, days: cfg.keepDays, hour: cfg.dailyHour }),
+    status: () => ({
+      time: last.time,
+      failed,
+      days: cfg.keepDays,
+      hour: cfg.dailyHour,
+      daily: cfg.daily,
+      draw: cfg.draw,
+    }),
     async close() {
       clearInterval(timer)
       await running

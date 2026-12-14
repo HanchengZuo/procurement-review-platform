@@ -14,6 +14,9 @@ import {
   cpSync,
 } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
+import { statfsSync, statSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { createServer } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createInterface } from 'node:readline/promises'
@@ -33,6 +36,11 @@ import {
 
 process.umask(0o077)
 const root = process.cwd()
+const exe = process.env.PRP_EXE
+const appDir = resolve(import.meta.dirname, '..')
+const version = readJson(join(appDir, 'package.json')).version
+const installed = join(root, 'data', 'version.json')
+const transfer = join(root, 'incoming', 'transfer.prp')
 const [action, arg] = process.argv.slice(2)
 const file = (base, name) => join(base, 'logs', name)
 const blocked = (base) => join(base, 'data', 'paused.txt')
@@ -69,6 +77,7 @@ function lock(base) {
   })
 }
 async function ask(text) {
+  if (exe) throw Error('操作需要手动确认，已安全取消')
   const rl = createInterface({ input: process.stdin, output: process.stdout })
   try {
     return (await rl.question(text)).trim().replace(/^"|"$/g, '')
@@ -99,7 +108,10 @@ async function supervise(token) {
   let crashes = 0
   for (;;) {
     if (existsSync(stop) || existsSync(blocked(root))) break
-    const child = spawn(process.execPath, ['app/server.js'], { stdio: 'inherit', windowsHide: true })
+    const child = spawn(process.execPath, [join(appDir, 'server.js')], {
+      stdio: 'inherit',
+      windowsHide: true,
+    })
     atomic(state, JSON.stringify({ pid: process.pid, worker: child.pid, token }))
     const begin = Date.now()
     const code = await new Promise((done, reject) => {
@@ -111,6 +123,7 @@ async function supervise(token) {
     rmSync(ready, { force: true })
     if (Date.now() - begin > 60000) crashes = 0
     if (++crashes > 3) break
+    atomic(file(root, 'crash.json'), JSON.stringify({ time: Date.now(), attempt: crashes }))
     console.error('服务异常退出，3 秒后重新启动', new Date())
     await delay(3000)
   }
@@ -140,7 +153,9 @@ async function start() {
     throw Error('这是迁移包，请先运行一键恢复。')
   if (
     !existsSync(dbFile(root)) &&
-    (existsSync(join(root, 'data', 'initialized')) || existsSync(join(live(root), 'settings.json')))
+    (existsSync(join(root, 'data', 'initialized')) ||
+      existsSync(join(live(root), 'platform.sqlite-wal')) ||
+      existsSync(join(live(root), 'root-initial.txt')))
   )
     throw Error('原数据库缺失，已阻止初始化空库，请从备份恢复。')
   mkdirSync(join(root, 'config'), { recursive: true })
@@ -151,11 +166,26 @@ async function start() {
     (!existsSync(join(root, 'config', 'server.crt')) || !existsSync(join(root, 'config', 'server.key')))
   )
     throw Error('请先将服务器证书和私钥放入 config 目录')
+  await checkPort(cfg.port)
+  if (exe && existsSync(dbFile(root))) {
+    const previous = existsSync(installed) ? readJson(installed).version : '0.0.0'
+    if (previous.localeCompare(version, 'en', { numeric: true }) > 0)
+      throw Error('程序版本低于数据目录版本，请换回新版 EXE')
+    if (previous !== version) {
+      const f = await snapshot(root, 'before-update')
+      const temp = join(root, 'data', 'upgrade-check-' + randomUUID())
+      try {
+        await unpack(f, temp)
+      } finally {
+        rmSync(temp, { recursive: true, force: true })
+      }
+    }
+  }
   if (!existsSync(join(live(root), 'settings.json')))
     atomic(join(live(root), 'settings.json'), JSON.stringify(defaults, null, 2))
   const token = randomUUID()
   const fd = openSync(file(root, 'server.log'), 'a')
-  const child = spawn(process.execPath, ['app/scripts/portable.js', 'watch', token], {
+  const child = spawn(process.execPath, [join(appDir, 'scripts', 'portable.js'), 'watch', token], {
     detached: true,
     windowsHide: true,
     stdio: ['ignore', fd, fd],
@@ -175,6 +205,7 @@ async function start() {
   for (let i = 0; i < 200; i++) {
     if (existsSync(file(root, token + '.ready'))) {
       atomic(join(root, 'data', 'initialized'), '1')
+      if (exe) atomic(installed, JSON.stringify({ version }))
       console.log('平台已启动，关闭本窗口不影响运行。')
       addresses()
       return
@@ -204,7 +235,8 @@ async function restore(input, upgrade = false) {
     console.log('已核验备份', new Date(meta.time).toLocaleString(), describe(meta.summary))
     if (existsSync(dbFile(root))) {
       if (upgrade) throw Error('新版本目录已有数据库，不能覆盖')
-      await confirm('当前电脑已有数据。恢复将切换至上述时间点，操作前自动备份现有库。')
+      if (!exe || process.env.PRP_CONFIRM !== 'yes')
+        await confirm('当前电脑已有数据。恢复将切换至上述时间点，操作前自动备份现有库。')
     }
     await stop()
     if (existsSync(dbFile(root))) {
@@ -249,16 +281,22 @@ async function migrate() {
   const backup = await pause(root, 'migration')
   const dir = join(root, 'exports', 'PRP-' + Date.now())
   mkdirSync(join(dir, 'incoming'), { recursive: true })
-  for (const name of readdirSync(root)) {
-    if (['app', 'runtime'].includes(name) || /\.bat$|^使用说明\.txt$/.test(name))
-      cpSync(join(root, name), join(dir, name), { recursive: true })
-  }
+  if (exe) copyFileSync(exe, join(dir, '采购评审人员抽取管理平台.exe'))
+  else
+    for (const name of readdirSync(root)) {
+      if (['app', 'runtime'].includes(name) || /\.bat$|^使用说明\.txt$/.test(name))
+        cpSync(join(root, name), join(dir, name), { recursive: true })
+    }
   const transfer = join(dir, 'incoming', 'transfer.prp')
   copyFileSync(backup, transfer)
   const check = join(dir, 'check')
   await unpack(transfer, check)
   rmSync(check, { recursive: true, force: true })
   mark(root)
+  if (exe) {
+    console.log('已停用旧机。请复制整个迁移目录到新电脑并双击其中的 EXE。\n' + dir)
+    return
+  }
   console.log('请将整个迁移目录复制到新电脑，再双击“一键恢复”。请勿在旧机运行该副本。', dir)
   if (process.platform === 'win32') {
     const zip = spawnSync(
@@ -323,10 +361,81 @@ function autoLogin(enable) {
   if (result.status !== 0) throw Error('设置未完成，请检查 Windows 策略')
   console.log(enable ? '已启用当前 Windows 用户登录后启动' : '已关闭登录后启动')
 }
+function checkPort(port) {
+  return new Promise((resolve, reject) => {
+    const net = createServer()
+    net.once('error', () => reject(Error('端口 ' + port + ' 已被占用或不可用，请在系统设置中修改')))
+    net.listen(port, '0.0.0.0', () => net.close(resolve))
+  })
+}
+function dashboard() {
+  const cfg = settings(live(root)),
+    s = status(root)
+  const ready = s && file(root, s.token + '.ready')
+  const running = !!(ready && existsSync(ready) && active(s.worker))
+  const addresses = Object.values(networkInterfaces())
+    .flat()
+    .filter((n) => !n.internal && n.family === 'IPv4' && !n.address.startsWith('169.254.'))
+    .map((n) => n.address)
+  const stats = statfsSync(root)
+  let people = 0,
+    records = 0,
+    last = 0
+  if (existsSync(dbFile(root))) {
+    const db = new DatabaseSync(dbFile(root), { readOnly: true })
+    try {
+      people = db.prepare('SELECT count(*) n FROM people').get().n
+      records = db.prepare('SELECT count(*) n FROM records').get().n
+    } finally {
+      db.close()
+    }
+  }
+  const folder = join(root, 'backups')
+  if (existsSync(folder))
+    for (const name of readdirSync(folder)) {
+      const m = /-(\d{13})-[a-f0-9]{8}\.prp$/.exec(name)
+      if (m) last = Math.max(last, Number(m[1]))
+    }
+  const crash = file(root, 'crash.json')
+  console.log(
+    JSON.stringify({
+      ...cfg,
+      people,
+      records,
+      addresses,
+      running,
+      last,
+      started: running ? statSync(ready).mtimeMs : 0,
+      free: stats.bavail * stats.bsize,
+      initial: existsSync(join(live(root), 'root-initial.txt')),
+      paused: existsSync(blocked(root)),
+      incoming: existsSync(transfer) && !existsSync(dbFile(root)),
+      crash: existsSync(crash) ? readJson(crash).time : 0,
+    }),
+  )
+}
+async function configure() {
+  if (status(root)) throw Error('请先停止服务再修改设置')
+  const c = settings(live(root)),
+    input = JSON.parse(arg)
+  if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535)
+    throw Error('请输入 1 至 65535 的端口')
+  await checkPort(input.port)
+  if (!existsSync(dbFile(root)) && existsSync(join(root, 'data', 'initialized')))
+    throw Error('未找到已有数据库')
+  atomic(
+    join(live(root), 'settings.json'),
+    JSON.stringify({ ...c, port: input.port, daily: !!input.daily, draw: !!input.draw }, null, 2),
+  )
+  console.log('设置已保存')
+}
 async function execute() {
   if (action === 'watch') return supervise(arg)
+  if (action === 'status') return dashboard()
   lock(root)
   switch (action) {
+    case 'configure':
+      return configure()
     case 'autostart':
       return autoLogin(true)
     case 'disable':
@@ -357,7 +466,8 @@ async function execute() {
       return upgrade()
     case 'resume':
       if (!existsSync(blocked(root))) throw Error('本机未被停用')
-      await confirm('仅当新副本尚未投入使用或已停止并核对数据后才可解除停用。')
+      if (!exe || process.env.PRP_CONFIRM !== 'yes')
+        await confirm('仅当新副本尚未投入使用或已停止并核对数据后才可解除停用。')
       rmSync(blocked(root))
       log(root, '人工解除旧目录停用保护')
       return start()

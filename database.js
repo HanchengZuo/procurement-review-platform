@@ -89,7 +89,7 @@ export async function match(password, encoded) {
   return timingSafeEqual(Buffer.from(actual), Buffer.from(encoded))
 }
 export const initialFile = join(folder, 'root-initial.txt')
-const system = { actor: 'system', ip: 'local' }
+
 if (!one('SELECT id FROM users LIMIT 1')) {
   const password = randomBytes(18).toString('base64url')
   const salt = secret(),
@@ -103,7 +103,7 @@ if (!one('SELECT id FROM users LIMIT 1')) {
       encoded,
       1,
     )
-    audit(system, '初始化管理员', { username: 'root' })
+
     writeFileSync(initialFile, password + '\n', { mode: 0o600, flag: 'wx' })
   })
   console.log('root 初始密码文件', initialFile)

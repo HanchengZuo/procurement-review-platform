@@ -10,7 +10,7 @@ const pages = {
   people: ['评审人员库', 'users'],
   departments: ['部门管理', 'building-2'],
   users: ['用户管理', 'user-cog'],
-  logs: ['操作日志', 'scroll-text'],
+  logs: ['抽取日志', 'scroll-text'],
 }
 const esc = (v) =>
   String(v ?? '').replace(
@@ -155,7 +155,7 @@ async function route() {
     <button class="account bare" data-act="profile"><b>${esc(S.me.name[0])}</b><span>${esc(S.me.name)}</span>${icon('chevron-down', 15)}</button>
     <div id="profile" hidden><p>${esc(S.me.username)} · ${roles[S.me.role]}</p>${S.acting ? '<p>root 代操作中</p>' : button('修改密码', 'password', 'key-round', 'bare')}${button('退出登录', 'logout', 'log-out', 'bare')}</div></header>
     <aside>${nav('工作空间', ['home', 'draw', 'records'])}${nav('基础资料', ['people', 'departments'])}${nav('系统管理', ['users', 'logs'])}
-    <div class="side-foot">${icon('shield-check', 17)} 全程操作留痕</div></aside><div class="veil" data-act="menu"></div><main></main>`
+    <div class="side-foot">${icon('shield-check', 17)} 抽取全程留痕</div></aside><div class="veil" data-act="menu"></div><main></main>`
   if (page === 'draw') {
     draft = {
       name: '',
@@ -169,7 +169,7 @@ async function route() {
     drawPage()
   } else if (page === 'home') home()
   else listPage()
-  if (page !== 'logs') api('visit', { page: pages[page][0] }).catch(() => {})
+
   window.scrollTo(0, 0)
 }
 const title = (name, extra = '') => `<div class="heading"><h1>${name}</h1>${extra}</div>`
@@ -220,7 +220,7 @@ function home() {
     <section class="banner"><div><h2>评审人员抽取</h2><p>按部门随机抽取，支持指定一名评审人员，全程可追溯。</p>
     ${canDraw ? button('发起抽取', 'new', 'plus', 'white') : button('查看抽取记录', 'history', 'history', 'white')}</div><img src="/art.svg" alt=""></section>
     <div class="stats">${stats.map(([name, n, unit, i, c, k]) => `<a class="card stat" href="#${k}"><b class="${c}">${icon(i, 25)}</b><div>${name}<div><strong>${n}</strong> ${unit}</div></div></a>`).join('')}</div>
-    ${S.backup ? `<div class="backup-state ${S.backup.failed ? 'warning' : ''}">${icon('database', 16)} ${S.backup.failed ? '自动备份或异地复制异常，请检查服务器 logs/maintenance.log' : S.backup.time ? '最近自动备份　' + date(S.backup.time) : '正在准备首次自动备份'}<span>每日 ${String(S.backup.hour).padStart(2, '0')}:00 及抽取后备份 · 本地保留 ${S.backup.days} 天</span></div>` : ''}
+    ${S.backup ? `<div class="backup-state ${S.backup.failed ? 'warning' : ''}">${icon('database', 16)} ${S.backup.failed ? '自动备份或异地复制异常，请检查服务器 logs/maintenance.log' : S.backup.time ? '最近自动备份　' + date(S.backup.time) : '暂无自动备份'}<span>${[S.backup.daily ? '每日 ' + String(S.backup.hour).padStart(2, '0') + ':00' : '', S.backup.draw ? '抽取后备份' : ''].filter(Boolean).join(' · ') || '自动备份已关闭'} · 本地保留 ${S.backup.days} 天</span></div>` : ''}
     <section class="card"><div class="section-title"><h2>最近抽取记录</h2><a href="#records">查看全部 ${icon('chevron-right', 15)}</a></div>${recordsTable(S.records.slice(0, 6))}</section>`
 }
 const labels = { people: '评审人员', departments: '部门', users: '用户' }
@@ -245,7 +245,7 @@ function listPage() {
           : '',
     ) +
     `
-  <section class="card"><form id="search" class="toolbar"><div class="input-wrap">${icon('search')}<input aria-label="搜索" type="search" maxlength="64" name="q" placeholder="搜索${{ logs: '操作、账号或详情', records: '项目名称、编号或发起人', people: '姓名、工号或岗位', departments: '部门名称', users: '姓名或账号' }[page]}"></div>
+  <section class="card"><form id="search" class="toolbar"><div class="input-wrap">${icon('search')}<input aria-label="搜索" type="search" maxlength="64" name="q" placeholder="搜索${{ logs: '项目、操作人或评审人员', records: '项目名称、编号或发起人', people: '姓名、工号或岗位', departments: '部门名称', users: '姓名或账号' }[page]}"></div>
   ${filters.length ? `<select aria-label="筛选" name="filter">${options([['', page === 'people' ? '全部部门' : '全部状态'], ...filters], '')}</select>` : ''}
   ${submit('查询')}${button('重置', 'reset', '', 'secondary')}</form><div id="list"></div></section>`
   renderList().catch((e) => toast(e.message))
@@ -259,14 +259,14 @@ async function renderList() {
     logs = await api('logs', { q, offset, until: offset ? logs?.until : undefined })
     total = logs.total
     content = table(
-      ['序号', '操作时间', '操作人', '操作内容', '来源地址', '操作'],
+      ['项目名称', '项目编号', '操作时间', '操作人', '操作内容', '操作'],
       logs.items.map((r) => [
-        r.id,
+        esc(r.project),
+        esc(r.code),
         date(r.time),
         esc(r.actor),
         esc(r.action),
-        esc(r.ip),
-        button('查看详情', 'log', '', 'link', r.id),
+        button('查看抽取记录', 'record', '', 'link', r.projectId),
       ]),
     )
   } else {
@@ -487,14 +487,6 @@ function showRecord(r) {
     true,
   )
 }
-function logDetails(id) {
-  const r = logs.items.find((v) => v.id === id)
-  modal(
-    '日志详情',
-    `<h3>${esc(r.action)}</h3><p>${date(r.time)}　${esc(r.actor)}　${esc(r.ip)}</p><pre>${esc(JSON.stringify(JSON.parse(r.detail), null, 2))}</pre><p>上条摘要</p><code>${r.prev}</code><p>本条摘要</p><code>${r.hash}</code>`,
-    true,
-  )
-}
 function showTargets(query) {
   $('#targets').innerHTML =
     S.targets
@@ -521,7 +513,7 @@ async function handle(btn) {
     case 'choose-user':
       modal(
         '切换用户',
-        '<p>切换后将使用所选账号的权限。业务操作真实生效，日志会标明 root 代操作。</p><input id="target-search" type="search" placeholder="搜索姓名、账号或角色" aria-label="搜索用户"><div id="targets"></div>',
+        '<p>切换后将使用所选账号的权限。业务操作真实生效，抽取日志会标明 root 代操作。</p><input id="target-search" type="search" placeholder="搜索姓名、账号或角色" aria-label="搜索用户"><div id="targets"></div>',
       )
       showTargets('')
       $('#target-search').focus()
@@ -585,14 +577,12 @@ async function handle(btn) {
     case 'reset':
       await refresh()
       return route()
-    case 'log':
-      return logDetails(id)
     case 'chain': {
       const result = await api('chain')
       return modal(
         '日志链校验',
         result.ok
-          ? `<h3>已通过 ${result.count} 条日志校验</h3><p>本次校验前的末条摘要，可另行留存比对。</p><code>${result.head}</code>`
+          ? `<h3>已通过 ${result.count} 条日志校验</h3><p>校验包含旧版保留的历史日志。末条摘要可另行留存比对。</p><code>${result.head}</code>`
           : '校验失败，异常序号 ' + result.id,
       )
     }

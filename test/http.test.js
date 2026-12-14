@@ -91,7 +91,7 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
     await admin('logs', { view: 2 }, 403)
     await admin('switch', { view: 2, id: 1 })
     assert.equal((await admin('state')).me.username, 'root')
-    assert.ok((await admin('logs', { q: 'root 代操作' })).total > 0)
+    assert.equal((await admin('logs')).total, 0)
   })
   const config = {
     code: 'A1',
@@ -158,6 +158,11 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
     assert.throws(() => db.exec('DELETE FROM logs'), /immutable/)
     assert.throws(() => db.exec("UPDATE records SET seed='test'"), /immutable/)
     const all = db.prepare('SELECT * FROM logs').all()
+    assert.deepEqual(
+      all.map((l) => l.action),
+      ['锁定抽取范围', '执行随机抽取', '锁定抽取范围', '作废待抽取项目'],
+    )
+    assert.equal((await aud('logs', { q: 'A2' })).total, 2)
     assert.ok(all.every((x) => !x.detail.includes(pwd) && !x.detail.includes(next)))
     db.close()
     await op('logout')

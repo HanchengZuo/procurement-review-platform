@@ -1,7 +1,7 @@
 process.env.DATA_DIR = 'data/demo'
 process.env.DEMO = '1'
 process.env.PORT = process.env.PORT || '3081'
-const { one, all, run, audit, transaction, lock, finish } = await import('../database.js')
+const { one, all, run, transaction, lock, finish } = await import('../database.js')
 const { secret } = await import('../draw.js')
 if (!one('SELECT id FROM departments LIMIT 1'))
   transaction(() => {
@@ -78,7 +78,6 @@ if (!one('SELECT id FROM departments LIMIT 1'))
         ['项目经理', '业务主管', '部门经理', '业务专员'][Math.floor(i / 8) % 4],
       ),
     )
-    audit(ctx, '初始化虚构演示数据', { names, deps })
     const projects = [
       '办公场所保洁服务采购',
       '会议室音视频设备采购',
@@ -125,7 +124,6 @@ if (one('SELECT count(*) n FROM users').n === 1) {
         role,
         password,
       )
-      audit({ actor: 'system', ip: 'local' }, '新增演示账号', { name, username, role })
     })
   }
 }

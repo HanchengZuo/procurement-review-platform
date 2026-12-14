@@ -18,7 +18,7 @@ import { createGzip, createGunzip } from 'node:zlib'
 import { createHash } from 'node:crypto'
 import { commitment, digest, verify } from '../draw.js'
 
-export const defaults = { port: 8080, https: false, dailyHour: 2, keepDays: 30 }
+export const defaults = { port: 8088, daily: true, draw: true, https: false, dailyHour: 2, keepDays: 30 }
 export const live = (root) => join(root, 'data', 'live')
 export const fileOf = (dir) => join(dir, 'platform.sqlite')
 const read = (p) =>
@@ -45,7 +45,7 @@ function validate(c) {
     keepDays > 3650
   )
     throw Error('settings.json 中的端口、HTTPS 开关、备份时间或保留天数无效')
-  return { port, https, dailyHour, keepDays }
+  return { port, https, dailyHour, keepDays, daily: c.daily !== false, draw: c.draw !== false }
 }
 export function atomic(path, data) {
   mkdirSync(dirname(path), { recursive: true })
@@ -130,22 +130,6 @@ export function describe(m) {
     m.head
   )
 }
-function event(db, action, detail) {
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    const prev =
-      db.prepare('SELECT hash FROM logs ORDER BY id DESC LIMIT 1').get()?.hash || '0'.repeat(64)
-    const data = [Date.now(), 'system', 'local', action, JSON.stringify(detail), prev]
-    db.prepare('INSERT INTO logs(time,actor,ip,action,detail,prev,hash) VALUES(?,?,?,?,?,?,?)').run(
-      ...data,
-      digest(data),
-    )
-    db.exec('COMMIT')
-  } catch (e) {
-    db.exec('ROLLBACK')
-    throw e
-  }
-}
 async function fileHash(file, header) {
   const h = createHash('sha256')
   h.update(JSON.stringify(header))
@@ -166,7 +150,7 @@ export async function snapshot(root, kind, destination = join(root, 'backups'), 
     const raw = fileOf(temp)
     try {
       db.exec('PRAGMA busy_timeout=10000')
-      event(db, '开始备份', { kind, id })
+
       await backup(db, raw)
     } finally {
       db.close()
@@ -229,7 +213,7 @@ export async function unpack(file, dir) {
       db.prepare("UPDATE users SET password=?,locked=0,failures=0 WHERE username='root'").run(encoded)
       atomic(join(dir, 'root-initial.txt'), password + '\n')
     }
-    event(db, '恢复备份', { id: meta.id, sha256, original: summary })
+
     inspect(db)
     atomic(join(dir, 'settings.json'), JSON.stringify(validate(meta.settings), null, 2))
     return meta

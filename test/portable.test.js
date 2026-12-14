@@ -74,7 +74,7 @@ test('便携版停机迁移、备份、恢复、升级和防回退', async (t) =
   writeFileSync(join(original, 'config', 'mirror.txt'), mirror)
   // Choose a free port on this test host without altering production defaults.
   const script = join(original, 'app', 'scripts', 'storage.js')
-  writeFileSync(script, readFileSync(script, 'utf8').replace(/port:\s*8080/, 'port: ' + port))
+  writeFileSync(script, readFileSync(script, 'utf8').replace(/port:\s*8088/, 'port: ' + port))
   cli(original, 'start')
   const backups = join(original, 'backups')
   const items = (p, kind) => existsSync(p) && readdirSync(p).filter((name) => name.startsWith(kind))
@@ -133,7 +133,7 @@ test('便携版停机迁移、备份、恢复、升级和防回退', async (t) =
   assert.deepEqual(await api('state'), {})
   await api('login', { username: 'root', password })
   assert.ok((await api('record', { id: 2 })).verified)
-  assert.ok(summary(upgraded).count > summary(moved).count)
+  assert.deepEqual(summary(upgraded), summary(moved))
   assert.equal(summary(original).people, 2)
   cli(upgraded, 'restore', manual, true, 'YES\n')
   assert.equal(items(join(upgraded, 'backups'), 'before-restore').length, 1)
@@ -142,6 +142,33 @@ test('便携版停机迁移、备份、恢复、升级和防回退', async (t) =
   assert.equal((await api('record', { id: 2 })).finished, null)
   cli(upgraded, 'stop')
   assert.ok(existsSync(join(upgraded, 'data', 'initialized')))
+  // The embedded app is served out of a cache, with a separate permanent working directory.
+  const cache = join(dir, 'cache')
+  makeApp(cache, '1.3.0')
+  const before = summary(upgraded)
+  const consoleOp = (...args) => {
+    const p = spawnSync(process.execPath, [join(cache, 'app/scripts/portable.js'), ...args], {
+      cwd: upgraded,
+      ...options,
+      env: { ...process.env, PRP_EXE: join(upgraded, 'console.exe') },
+    })
+    assert.equal(p.status, 0, p.stderr + p.stdout)
+    return p.stdout
+  }
+  const previousBackups = items(join(upgraded, 'backups'), 'before-update').length
+  consoleOp('start')
+  const status = JSON.parse(consoleOp('status'))
+  assert.equal(status.port, port)
+  assert.equal(status.running, true)
+  assert.equal(status.people, 2)
+  consoleOp('stop')
+  assert.deepEqual(summary(upgraded), before)
+  assert.equal(items(join(upgraded, 'backups'), 'before-update').length, previousBackups + 1)
+  consoleOp('configure', JSON.stringify({ port, daily: false, draw: false }))
+  assert.equal(JSON.parse(consoleOp('status')).draw, false)
+  consoleOp('start')
+  consoleOp('stop')
+  assert.equal(items(join(upgraded, 'backups'), 'before-update').length, previousBackups + 1)
 })
 test('每日到点、开机补备与只清理过期自动备份', () => {
   const now = new Date(2026, 3, 14, 1, 59)

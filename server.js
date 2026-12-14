@@ -77,7 +77,6 @@ function authenticate(ctx) {
     const target = byId('users', user.acting)
     if (!target.active || target.locked > Date.now()) {
       run('UPDATE sessions SET acting=NULL WHERE token=?', ctx.token)
-      audit(ctx, '目标账号不可用，自动返回 root', { id: target.id })
       user.acting = null
     } else {
       effective = target
@@ -106,7 +105,6 @@ async function login(ctx, b) {
   let limit = attempts.get(ctx.ip)
   if (!limit || limit.until <= now) attempts.set(ctx.ip, (limit = { until: now + 60000, n: 0 }))
   if (++limit.n > 60) {
-    if (limit.n === 61) audit(ctx, '触发登录频率限制')
     fail('请求过于频繁，请稍后再试', 429)
   }
   const before = one('SELECT * FROM users WHERE username=?', username)
@@ -114,11 +112,9 @@ async function login(ctx, b) {
   const result = transaction(() => {
     const u = one('SELECT * FROM users WHERE username=?', username)
     if (!u || !u.active || u.password !== before?.password) {
-      audit(ctx, '登录失败', { reason: u ? '账号不可用' : '账号不存在' })
       return { error: '账号或密码错误，或账号已停用' }
     }
     if (u.locked > Date.now()) {
-      audit(ctx, '冻结期间尝试登录')
       return {
         error:
           '账号已冻结，请在 ' + Math.ceil((u.locked - Date.now()) / 60000) + ' 分钟后重试，或联系管理员',
@@ -129,7 +125,6 @@ async function login(ctx, b) {
       const locked = failures >= 5 ? Date.now() + 900000 : 0
       run('UPDATE users SET failures=?,locked=? WHERE id=?', failures, locked, u.id)
       if (locked) run('DELETE FROM sessions WHERE uid=?', u.id)
-      audit(ctx, locked ? '登录失败并冻结' : '登录失败', { failures, locked })
       return { error: locked ? '连续输错 5 次，账号已冻结 15 分钟' : '账号或密码错误，或账号已停用' }
     }
     const token = secret()
@@ -141,7 +136,6 @@ async function login(ctx, b) {
       u.id,
       Date.now() + 28800000,
     )
-    audit(ctx, '登录成功')
     ctx.res.setHeader('Set-Cookie', cookie(token))
     return { mustChange: u.mustChange }
   })
@@ -165,7 +159,6 @@ function state(ctx) {
   data.departments = all('SELECT * FROM departments ORDER BY id')
   data.people = all('SELECT * FROM people ORDER BY id')
   data.revision = digest([data.departments, data.people])
-  audit(ctx, '读取工作台及人员库', { revision: data.revision })
   data.records = all(`SELECT id,uid,code,created,finished,reason,
     json_extract(snapshot,'$.name') name,json_extract(snapshot,'$.actor') actor,
     json_extract(snapshot,'$.total') total,json_extract(snapshot,'$.fixed.name') fixed
@@ -212,11 +205,6 @@ function save(ctx, b, pw) {
       'INSERT INTO ' + table + '(' + keys.join(',') + ') VALUES(' + keys.map(() => '?').join(',') + ')',
       ...Object.values(v),
     ).lastInsertRowid
-  audit(
-    ctx,
-    (before ? '编辑' : '新增') + { users: '用户', people: '评审人员', departments: '部门' }[table],
-    { before, after: get(id), passwordReset: !!pw },
-  )
   return { id }
 }
 function lockDraw(ctx, b) {
@@ -289,19 +277,12 @@ async function api(ctx, path, b) {
         target.username === 'root' ? null : target.id,
         ctx.token,
       )
-      audit(ctx, target.username === 'root' ? '返回 root' : '切换用户', {
-        operator: 'root',
-        from: u.username,
-        to: target.username,
-        targetId: target.id,
-      })
       return {}
     })
   }
   if (path === 'logout') {
     run('DELETE FROM sessions WHERE token=?', ctx.token)
     ctx.res.setHeader('Set-Cookie', cookie('', 0))
-    audit(ctx, '退出登录')
     return {}
   }
   if (path === 'password') {
@@ -315,7 +296,6 @@ async function api(ctx, path, b) {
       if (authenticate(ctx).password !== u.password) fail('凭据已变更，请重新登录', 401)
       run('UPDATE users SET password=?,mustChange=0 WHERE id=?', pw, u.id)
       run('DELETE FROM sessions WHERE uid=? AND token!=?', u.id, ctx.token)
-      audit(ctx, '修改本人密码')
     })
     if (u.username === 'root') removeInitial()
     return {}
@@ -341,20 +321,14 @@ async function api(ctx, path, b) {
           fail('第 ' + (i + 1) + ' 行工号重复')
         return save(ctx, { table: 'people', code, name, dept: d.id, post }).id
       })
-      audit(ctx, '批量导入评审人员', { ids })
       return { count: ids.length }
     })
   }
   if (path === 'unlock') {
     check(ctx.admin)
     return transaction(() => {
-      const target = byId('users', b.id)
+      byId('users', b.id)
       run('UPDATE users SET failures=0,locked=0 WHERE id=?', b.id)
-      audit(ctx, '解除账号冻结', {
-        username: target.username,
-        locked: target.locked,
-        failures: target.failures,
-      })
       return {}
     })
   }
@@ -375,31 +349,33 @@ async function api(ctx, path, b) {
           run('UPDATE records SET finished=?,reason=? WHERE id=?', Date.now(), reason, r.id)
           audit(ctx, '作废待抽取项目', { id: r.id, code: r.code, reason, seed: r.seed })
         }
-      } else audit(ctx, path === 'export' ? '导出抽取凭证' : '查看抽取详情', { id: r.id, code: r.code })
+      }
       return { ...report(byId('records', b.id)), uid: r.uid }
     })
   if (path === 'logs' || path === 'chain') {
     check(ctx.admin || u.role === 'auditor')
     if (path === 'chain') {
       const result = checkChain()
-      audit(ctx, '校验日志链', result)
       return result
     }
     const query = '%' + str(b.q || '', 64, 0) + '%'
-    const where = ' FROM logs WHERE id<=? AND ( actor LIKE ? OR action LIKE ? OR detail LIKE ?)'
+    const where = ` FROM logs l LEFT JOIN records r ON r.id=json_extract(l.detail,'$.id')
+      WHERE l.id<=? AND l.action IN ('锁定抽取范围','执行随机抽取','作废待抽取项目')
+      AND (l.actor LIKE ? OR l.action LIKE ? OR r.code LIKE ? OR r.snapshot LIKE ? OR r.results LIKE ?)`
     const until = Number.isSafeInteger(b.until) ? b.until : one('SELECT max(id) n FROM logs').n
-    const args = [until, query, query, query]
+    const args = [until, query, query, query, query, query]
     const offset = Number.isSafeInteger(b.offset) ? Math.max(0, b.offset) : 0
-    const items = all('SELECT *' + where + ' ORDER BY id DESC LIMIT 20 OFFSET ?', ...args, offset)
+    const items = all(
+      "SELECT l.id,l.time,l.actor,l.ip,l.action,l.prev,l.hash,r.id projectId,r.code,json_extract(r.snapshot,'$.name') project" +
+        where +
+        ' ORDER BY l.id DESC LIMIT 20 OFFSET ?',
+      ...args,
+      offset,
+    )
     const { total } = one('SELECT count(*) total' + where, ...args)
-    audit(ctx, '查看操作日志', { offset, filtered: !!b.q })
     return { items, total, until }
   }
-  if (path === 'visit') {
-    if (['工作台', '发起抽取', '抽取记录', '评审人员库', '部门管理', '用户管理'].includes(b.page))
-      audit(ctx, '访问' + b.page)
-    return {}
-  }
+  if (path === 'visit') return {}
   fail('接口不存在', 404)
 }
 const files = new Map(
@@ -464,15 +440,6 @@ const handler = async (req, res) => {
       e = { status: 409, message: '编号、账号或部门名称已存在' }
     if (!e.status) console.error(e)
     const status = e.status || 500
-    if (status !== 401 && path.startsWith('/api/') && path !== '/api/login') {
-      try {
-        audit(ctx, '操作未完成', {
-          path: path.slice(0, 80),
-          status,
-          reason: e.status ? e.message : '内部错误',
-        })
-      } catch {}
-    }
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
     res.end(JSON.stringify({ error: e.status ? e.message : '操作失败，请检查输入或联系管理员' }))
   }
@@ -487,7 +454,7 @@ const server = tls
       handler,
     )
   : http.createServer(handler)
-server.listen(Number(process.env.PORT || 3080), root ? '0.0.0.0' : '127.0.0.1', function () {
+server.listen(Number(process.env.PORT || 8088), root ? '0.0.0.0' : '127.0.0.1', function () {
   console.log((tls ? 'https' : 'http') + '://127.0.0.1:' + this.address().port)
   if (!root) return
   scheduler = automatic(root, db)
