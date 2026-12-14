@@ -111,8 +111,8 @@ if (!one('SELECT id FROM departments LIMIT 1'))
 if (one('SELECT count(*) n FROM users').n === 1) {
   const { encode } = await import('../database.js')
   for (const [username, name, role] of [
-    ['demo_op', '李晓峰', 'operator'],
-    ['demo_audit', '赵静', 'auditor'],
+    ['demo_op', '李晓峰', 'user'],
+    ['demo_audit', '赵静', 'user'],
     ['demo_admin', '陈思远', 'admin'],
   ]) {
     const password = await encode(secret())

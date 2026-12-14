@@ -1288,3 +1288,29 @@ textarea {
     text-align: center;
   }
 }
+.replacement {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.replacement input[type='checkbox'] {
+  appearance: auto;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  margin: 0;
+  accent-color: var(--blue);
+}
+.replacement input:before {
+  display: none;
+}
+.replacement:last-of-type {
+  margin-bottom: 14px;
+}
+#redraw label:has(input[name='reason']) {
+  margin-top: 18px;
+}

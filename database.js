@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { scryptSync, randomBytes, timingSafeEqual, scrypt } from 'node:crypto'
 import { promisify } from 'node:util'
-import { digest, verify, secret, commitment, draw } from './draw.js'
+import { digest, replay, secret, commitment, draw } from './draw.js'
 
 export const folder = resolve(process.env.DATA_DIR || 'data/live')
 process.umask(0o077)
@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS records(
  nonce TEXT,results TEXT,finished INTEGER,reason TEXT);
 CREATE TABLE IF NOT EXISTS logs(
  id INTEGER PRIMARY KEY,time INTEGER,actor TEXT,ip TEXT,action TEXT,detail TEXT,prev TEXT,hash TEXT);
+UPDATE users SET role='user' WHERE role IN ('operator','auditor');
+CREATE INDEX IF NOT EXISTS redraw_project ON logs(json_extract(detail,'$.id')) WHERE action='重新抽取';
 CREATE TRIGGER IF NOT EXISTS no_delete_log BEFORE DELETE ON logs BEGIN SELECT RAISE(ABORT,'immutable'); END;
 CREATE TRIGGER IF NOT EXISTS no_edit_log BEFORE UPDATE ON logs BEGIN SELECT RAISE(ABORT,'immutable'); END;
 CREATE TRIGGER IF NOT EXISTS no_delete_draw BEFORE DELETE ON records BEGIN SELECT RAISE(ABORT,'immutable'); END;
@@ -164,7 +166,12 @@ export function report(r) {
   if (r.results) {
     data.results = JSON.parse(r.results)
     data.nonce = r.nonce
-    data.verified = verify(data)
+    data.rounds = all(
+      "SELECT detail FROM logs WHERE action='重新抽取' AND json_extract(detail,'$.id')=? ORDER BY id",
+      r.id,
+    ).map((row) => JSON.parse(row.detail))
+    data.current = replay(data)
+    data.verified = !!data.current
   }
   return data
 }

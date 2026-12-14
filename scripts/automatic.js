@@ -26,7 +26,8 @@ export function automatic(root, db) {
     } catch {}
   }
   async function run() {
-    const record = db.prepare("SELECT max(id) id FROM logs WHERE action='执行随机抽取'").get().id || 0
+    const record =
+      db.prepare("SELECT max(id) id FROM logs WHERE action IN ('执行随机抽取','重新抽取')").get().id || 0
     const daily = due(Date.now(), cfg.dailyHour)
     const kind =
       cfg.draw && record > last.record ? 'draw' : cfg.daily && daily > last.daily ? 'daily' : ''

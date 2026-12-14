@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, existsSync, mkdirSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { secret, verify } from '../draw.js'
+import { inspect } from '../scripts/storage.js'
 
 test('从空库验证授权、名单锁定、抽取复算和审计', async (t) => {
   mkdirSync('data', { recursive: true })
@@ -57,10 +58,10 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
     assert.ok(!existsSync(first))
     await admin('save', { table: 'users', id: 1, name: '停用', active: false }, 400)
     for (const role of ['operator', 'auditor']) {
-      await admin('save', { table: 'users', name: role, username: role, role, password: pwd })
+      await admin('save', { table: 'users', name: role, username: role, role: 'user', password: pwd })
     }
   })
-  await t.test('连续错误五次冻结，管理员解冻，抽取与审计职责分离', async () => {
+  await t.test('连续错误五次冻结，管理员解冻，普通用户可抽取和复核', async () => {
     for (let i = 0; i < 5; i++) {
       const r = await op('login', { username: 'operator', password: 'wrong' }, 400)
       if (i === 4) assert.match(r.error, /冻结/)
@@ -75,8 +76,8 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
       await fn('password', { old: pwd, password: next })
       await fn('save', { table: 'people' }, 403)
     }
-    await op('logs', {}, 403)
-    await aud('lock', {}, 403)
+    await op('logs')
+    await aud('lock', {}, 409)
   })
   await t.test('仅 root 可切换，受目标权限约束，跨页旧身份不能写入', async () => {
     await op('switch', { id: 1 }, 403)
@@ -84,11 +85,11 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
     const state = await admin('state')
     assert.equal(state.me.username, 'auditor')
     assert.equal(state.users, undefined)
-    await admin('lock', { view: 3 }, 403)
+    await admin('lock', { view: 3 }, 409)
     await admin('save', { table: 'departments', name: '过期' }, 409)
     await admin('password', { view: 3 }, 403)
     await admin('switch', { view: 3, id: 2 })
-    await admin('logs', { view: 2 }, 403)
+    await admin('logs', { view: 2 })
     await admin('switch', { view: 2, id: 1 })
     assert.equal((await admin('state')).me.username, 'root')
     assert.equal((await admin('logs')).total, 0)
@@ -167,5 +168,54 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
     db.close()
     await op('logout')
     assert.deepEqual(await op('state'), {})
+  })
+
+  await t.test('指定多人、反复补抽、过期操作、候选耗尽及凭证校验', async () => {
+    await admin('batch', { rows: ['A', 'B', 'C'].map((v) => [v, v, '乙', '经理']) })
+    const input = {
+      code: 'A3',
+      name: '补抽',
+      revision: (await aud('state')).revision,
+      fixed: [4, 5],
+      groups: [{ dept: 2, count: 1 }],
+    }
+    await aud('lock', { ...input, fixed: [4, 4] }, 400)
+    const { id, snapshot } = await aud('lock', input)
+    assert.equal(snapshot.total, 3)
+    assert.equal(snapshot.groups[0].pool.length, 3)
+    const initial = await aud('finish', { id, nonce: secret() })
+    const req = { id, removed: [4], round: 1, reason: '出差' }
+    await aud('preview-redraw', { ...req, reason: '  ' }, 400)
+    await aud('preview-redraw', { ...req, removed: [99] }, 400)
+    const other = client()
+    await other('login', { username: 'operator', password: next })
+    await other('preview-redraw', req, 403)
+    const seen = new Set(initial.current.map((p) => p.id))
+    for (let round = 1; round <= 2; round++) {
+      const actor = round === 1 ? aud : admin
+      const { commit, snapshot } = await actor('preview-redraw', req)
+      const body = { ...req, commit, created: snapshot.created, nonce: secret() }
+      await actor('redraw', { ...body, reason: '修改原因' }, 409)
+      const r = await actor('redraw', body)
+      await actor('redraw', body, 409)
+      assert.ok(verify(r))
+      assert.deepEqual(r.results, initial.results)
+      assert.deepEqual(r.current.slice(1), initial.results.slice(1))
+      assert.ok(!seen.has(r.current[0].id))
+      seen.add(r.current[0].id)
+      req.removed = [r.current[0].id]
+      req.round++
+    }
+    await aud('preview-redraw', req, 400)
+    const r = await aud('export', { id })
+    assert.equal((await aud('logs', { q: '出差' })).total, 2)
+    const db = new DatabaseSync(dir + '/platform.sqlite', { readOnly: true })
+    assert.equal(inspect(db).records, 3)
+    db.close()
+    assert.equal(r.rounds.length, 2)
+    assert.ok(verify(r))
+    r.rounds[0].snapshot.reason = '篡改'
+    assert.ok(!verify(r))
+    assert.ok((await aud('chain')).ok)
   })
 })

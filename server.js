@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs'
 import { automatic } from './scripts/automatic.js'
 import { atomic } from './scripts/storage.js'
 import { readFileSync } from 'node:fs'
-import { hash, secret, digest } from './draw.js'
+import { hash, secret, digest, commitment, draw, fixedList } from './draw.js'
 import {
   db,
   one,
@@ -24,7 +24,7 @@ import {
 } from './database.js'
 
 const DEMO = process.env.DEMO === '1'
-const roles = ['admin', 'operator', 'auditor']
+const roles = ['admin', 'user']
 const root = process.env.PRP_HOME
 const cloud = process.env.PRP_CLOUD_DIR
 if (cloud && (root || DEMO || process.env.DATA_DIR !== join(cloud, 'data', 'live')))
@@ -92,7 +92,7 @@ function authenticate(ctx) {
     fail('当前身份已更改，请刷新页面后重试', 409)
   ctx.user = effective
   ctx.admin = effective.role === 'admin'
-  ctx.canDraw = effective.role !== 'auditor'
+  ctx.canDraw = roles.includes(effective.role)
   return effective
 }
 
@@ -165,7 +165,7 @@ function state(ctx) {
   data.revision = digest([data.departments, data.people])
   data.records = all(`SELECT id,uid,code,created,finished,reason,
     json_extract(snapshot,'$.name') name,json_extract(snapshot,'$.actor') actor,
-    json_extract(snapshot,'$.total') total,json_extract(snapshot,'$.fixed.name') fixed
+    json_extract(snapshot,'$.total') total,(SELECT count(*) FROM logs WHERE action='重新抽取' AND json_extract(detail,'$.id')=records.id) rounds
     FROM records ORDER BY id DESC`)
   if (ctx.admin && scheduler) data.backup = scheduler.status()
   if (ctx.admin) data.users = all('SELECT ' + fields + ' FROM users ORDER BY id')
@@ -218,33 +218,47 @@ function lockDraw(ctx, b) {
     code = str(b.code, 60).normalize('NFKC').trim().toUpperCase()
   if (!code) fail('请填写项目编号')
   if (one('SELECT id FROM records WHERE code=?', code)) fail('该项目编号已锁定，请在抽取记录中查看', 409)
-  if (!Number.isInteger(b.total) || b.total < 1 || b.total > 1000 || !Array.isArray(b.groups))
-    fail('人数无效')
-  const fixed = b.fixed
-    ? one(
+  const ids = Array.isArray(b.fixed) ? b.fixed : b.fixed ? [b.fixed] : []
+  const excluded = new Set(ids)
+  if (
+    !Array.isArray(b.groups) ||
+    ids.length >= 1000 ||
+    excluded.size !== ids.length ||
+    ids.some((id) => !Number.isSafeInteger(id))
+  )
+    fail('指定人员重复或人数无效')
+  const fixed = ids.map(
+    (id) =>
+      one(
         `SELECT p.id,p.name,p.code,p.post,d.name department,p.dept FROM people p
     JOIN departments d ON p.dept=d.id WHERE p.active AND d.active AND p.id=?`,
-        b.fixed,
-      )
-    : null
-  if (b.fixed && !fixed) fail('指定人员不可用')
-  let total = fixed ? 1 : 0
+        id,
+      ) || fail('指定人员不可用'),
+  )
+  const candidates = (dept) =>
+    all('SELECT id,name,code,post FROM people WHERE dept=? AND active ORDER BY id', dept).filter(
+      (p) => !excluded.has(p.id),
+    )
+  let total = fixed.length
   const seen = new Set()
   const groups = b.groups.map(({ dept, count }) => {
     const d = byId('departments', dept)
     if (!d.active || seen.has(dept) || !Number.isInteger(count) || count < 1)
       fail('请检查部门及抽取名额，同一部门请合并填写')
     seen.add(dept)
-    const pool = all(
-      'SELECT id,name,code,post FROM people WHERE dept=? AND active AND id!=? ORDER BY id',
-      dept,
-      fixed?.id || 0,
-    )
+    const pool = candidates(dept)
     if (pool.length < count) fail(d.name + '可抽人数不足')
     total += count
     return { dept, department: d.name, count, pool }
   })
-  if (total !== b.total || !groups.length) fail('分配名额需与总人数一致，且至少随机抽取 1 人')
+  if ((b.total !== undefined && total !== b.total) || !groups.length || total > 1000)
+    fail('总人数最多 1000 人，至少随机抽取 1 人')
+  const reserves = []
+  for (const { dept, department } of fixed)
+    if (!seen.has(dept)) {
+      seen.add(dept)
+      reserves.push({ dept, department, pool: candidates(dept) })
+    }
   const snapshot = {
     version: 'PRP-1',
     code,
@@ -252,11 +266,73 @@ function lockDraw(ctx, b) {
     total,
     actor: ctx.actor,
     created: Date.now(),
-    fixed,
+    fixed: fixed.length > 1 ? fixed : (fixed[0] ?? null),
     groups,
+    reserves,
   }
   const id = lock(ctx, snapshot)
   return report(byId('records', id))
+}
+const redrawKey = secret()
+function supplement(ctx, b, execute) {
+  const row = byId('records', b.id)
+  check(ctx.admin || ctx.user.id === row.uid)
+  if (!row.results) fail('仅已完成的抽取可以补抽', 409)
+  const r = report(row)
+  if (!r.verified || b.round !== r.rounds.length + 1) fail('记录已变化或校验失败，请重新打开', 409)
+  const reason = str(b.reason, 200)
+  const ids = new Set(Array.isArray(b.removed) ? b.removed : [])
+  const removed = r.current.filter((p) => ids.has(p.id))
+  if (!ids.size || ids.size !== removed.length || ids.size !== b.removed.length)
+    fail('请选择当前名单中无法参加的人员')
+  const used = new Set([...r.results, ...r.rounds.flatMap((x) => x.results)].map((p) => p.id))
+  const s = r.snapshot
+  const pools = [...s.groups, ...(s.reserves || []), ...r.rounds.flatMap((x) => x.snapshot.groups)]
+  const groups = []
+  for (const department of new Set(removed.map((p) => p.department))) {
+    const count = removed.filter((p) => p.department === department).length
+    const original = pools.find((g) => g.department === department)
+    const dept = original?.dept ?? fixedList(s).find((p) => p.department === department)?.dept
+    const active = all(
+      'SELECT p.id,p.name,p.code,p.post FROM people p JOIN departments d ON d.id=p.dept WHERE p.dept=? AND d.active AND p.active ORDER BY p.id',
+      dept,
+    )
+    const eligible = new Set(active.map((p) => p.id))
+    // Older records did not lock a pool for designated-only departments.
+    const pool = (original?.pool ?? active).filter((p) => eligible.has(p.id) && !used.has(p.id))
+    if (pool.length < count)
+      fail(department + '仅剩 ' + pool.length + ' 人可抽，需要 ' + count + ' 人，原名单保持不变')
+    groups.push({ dept, department, count, pool })
+  }
+  const created = execute ? b.created : Date.now()
+  if (!Number.isSafeInteger(created) || created > Date.now() || Date.now() - created > 600000)
+    fail('请重新核对补抽范围', 409)
+  const snapshot = {
+    version: 'PRP-1',
+    code: s.code,
+    name: s.name,
+    total: removed.length,
+    actor: ctx.actor,
+    created,
+    round: b.round,
+    previous: r.rounds.at(-1)?.commit ?? r.commit,
+    reason,
+    removed,
+    groups,
+  }
+  // Rebuild the preview from trusted data inside the write transaction.
+  const seed = hash(redrawKey + ':' + ctx.token + ':' + digest(snapshot))
+  const commit = commitment(snapshot, seed)
+  if (!execute) return { snapshot, commit }
+  if (b.commit !== commit) fail('补抽范围发生变化，请重新核对', 409)
+  const nonce = b.nonce
+  if (typeof nonce !== 'string' || !/^[a-f0-9]{64}$/.test(nonce)) fail('随机值无效')
+  const results = draw(snapshot, seed, nonce)
+  audit(ctx, '重新抽取', { id: row.id, snapshot, seed, nonce, results, commit, finished: Date.now() })
+  const updated = report(row)
+  if (!updated.verified) fail('补抽校验未通过，名单保持不变', 409)
+  if (scheduler) setImmediate(() => scheduler.queue())
+  return { ...updated, uid: row.uid }
 }
 async function api(ctx, path, b) {
   if (path === 'login') return login(ctx, b)
@@ -336,6 +412,8 @@ async function api(ctx, path, b) {
       return {}
     })
   }
+  if (path === 'preview-redraw' || path === 'redraw')
+    return transaction(() => supplement(ctx, b, path === 'redraw'))
   if (path === 'lock') return transaction(() => lockDraw(ctx, b))
   if (['finish', 'void', 'record', 'export'].includes(path))
     return transaction(() => {
@@ -357,17 +435,18 @@ async function api(ctx, path, b) {
       return { ...report(byId('records', b.id)), uid: r.uid }
     })
   if (path === 'logs' || path === 'chain') {
-    check(ctx.admin || u.role === 'auditor')
+    check(ctx.canDraw)
     if (path === 'chain') {
       const result = checkChain()
       return result
     }
     const query = '%' + str(b.q || '', 64, 0) + '%'
     const where = ` FROM logs l LEFT JOIN records r ON r.id=json_extract(l.detail,'$.id')
-      WHERE l.id<=? AND l.action IN ('锁定抽取范围','执行随机抽取','作废待抽取项目')
-      AND (l.actor LIKE ? OR l.action LIKE ? OR r.code LIKE ? OR r.snapshot LIKE ? OR r.results LIKE ?)`
+      WHERE l.id<=? AND l.action IN ('锁定抽取范围','执行随机抽取','重新抽取','作废待抽取项目')
+      AND (l.actor LIKE ? OR l.action LIKE ? OR r.code LIKE ? OR r.snapshot LIKE ? OR r.results LIKE ?
+      OR json_extract(l.detail,'$.snapshot.reason') LIKE ? OR json_extract(l.detail,'$.results') LIKE ?)`
     const until = Number.isSafeInteger(b.until) ? b.until : one('SELECT max(id) n FROM logs').n
-    const args = [until, query, query, query, query, query]
+    const args = [until, query, query, query, query, query, query, query]
     const offset = Number.isSafeInteger(b.offset) ? Math.max(0, b.offset) : 0
     const items = all(
       "SELECT l.id,l.time,l.actor,l.ip,l.action,l.prev,l.hash,r.id projectId,r.code,json_extract(r.snapshot,'$.name') project" +

@@ -76,12 +76,18 @@ export function inspect(db) {
       .get().n !== 4
   )
     throw Error('缺少历史记录保护规则')
+  const rounds = new Map()
   let count = 0,
     head = '0'.repeat(64)
   for (const row of db.prepare('SELECT * FROM logs ORDER BY id').iterate()) {
     const { id, time, actor, ip, action, detail, prev, hash } = row
     if (++count !== id || prev !== head || digest([time, actor, ip, action, detail, prev]) !== hash)
       throw Error('日志链校验失败，序号 ' + id)
+    if (action === '重新抽取') {
+      const event = JSON.parse(detail)
+      if (!rounds.has(event.id)) rounds.set(event.id, [])
+      rounds.get(event.id).push(event)
+    }
     head = hash
   }
   let records = 0
@@ -98,12 +104,15 @@ export function inspect(db) {
             commit: r.stamp,
             nonce: r.nonce,
             results: JSON.parse(r.results),
+            rounds: rounds.get(r.id),
           })
         : !!(r.results || r.nonce || (!r.finished && r.reason)))
     )
       throw Error('抽取复算异常，项目 ' + r.code)
+    if (r.results) rounds.delete(r.id)
     records++
   }
+  if (rounds.size) throw Error('补抽记录缺少原始项目')
   const size = (t) => db.prepare('SELECT count(*) n FROM ' + t).get().n
   return {
     users: size('users'),
