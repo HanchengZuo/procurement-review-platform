@@ -1,4 +1,5 @@
 import http from 'node:http'
+import { isIP } from 'node:net'
 import https from 'node:https'
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
@@ -25,6 +26,9 @@ import {
 const DEMO = process.env.DEMO === '1'
 const roles = ['admin', 'operator', 'auditor']
 const root = process.env.PRP_HOME
+const cloud = process.env.PRP_CLOUD_DIR
+if (cloud && (root || DEMO || process.env.DATA_DIR !== join(cloud, 'data', 'live')))
+  throw Error('云端数据目录配置不一致')
 const tls = !!root && process.env.PRP_TLS === '1'
 const secure = tls || process.env.SECURE_COOKIE === '1'
 let scheduler
@@ -399,7 +403,10 @@ const handler = async (req, res) => {
   res.setHeader('Referrer-Policy', 'no-referrer')
   const path = req.url.split('?')[0]
   const ctx = {
-    ip: req.socket.remoteAddress,
+    ip:
+      cloud && req.socket.remoteAddress === '127.0.0.1' && isIP(req.headers['x-real-ip'])
+        ? req.headers['x-real-ip']
+        : req.socket.remoteAddress,
     actor: '未登录',
     token: hash(
       req.headers.cookie?.match(new RegExp('(?:^|; *)' + cookieName + '=([a-f0-9]{64})(?:;|$)'))?.[1] ||
@@ -456,6 +463,17 @@ const server = tls
   : http.createServer(handler)
 server.listen(Number(process.env.PORT || 8088), root ? '0.0.0.0' : '127.0.0.1', function () {
   console.log((tls ? 'https' : 'http') + '://127.0.0.1:' + this.address().port)
+  if (cloud) {
+    scheduler = automatic(cloud, db)
+    process.once('SIGTERM', () =>
+      server.close(async () => {
+        await scheduler.close()
+        db.close()
+        process.exit(0)
+      }),
+    )
+    return
+  }
   if (!root) return
   scheduler = automatic(root, db)
   const token = process.env.PRP_TOKEN

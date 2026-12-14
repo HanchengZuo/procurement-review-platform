@@ -1,0 +1,30 @@
+[Unit]
+Description=Procurement review platform (cgps)
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=cgps
+StateDirectoryMode=0700
+WorkingDirectory=/srv/cgps
+BindReadOnlyPaths=/root/procurement-review-platform:/srv/cgps
+Environment=NODE_ENV=production
+Environment=PORT=8088
+Environment=PRP_CLOUD_DIR=/var/lib/cgps
+Environment=DATA_DIR=/var/lib/cgps/data/live
+Environment=SECURE_COOKIE=1
+ExecStart=/opt/cgps-node/bin/node /srv/cgps/server.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=tmpfs
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
