@@ -98,8 +98,8 @@ test('便携版停机迁移、备份、恢复、升级和防回退', async (t) =
   await api('save', { table: 'departments', name: '测试' })
   await api('batch', {
     rows: [
-      ['E01', '一', '测试'],
-      ['E02', '二', '测试'],
+      ['一', '', '', '测试'],
+      ['二', '', '', '测试'],
     ],
   })
   const revision = (await api('state')).revision

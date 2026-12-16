@@ -144,7 +144,9 @@
             ensure(!seen.has(p.id), '指定人员重复')
             seen.add(p.id)
             expected.push({ ...p, method: '指定' })
-            lines.push('指定　' + p.department + '　' + p.name + '（' + p.code + '）')
+            lines.push(
+              '指定　' + p.department + '　' + [p.name, p.post, p.grade].filter(Boolean).join(' · '),
+            )
           }
           let counter = 0
           ensure(s.groups.length > 0, '缺少随机名额')
@@ -183,10 +185,8 @@
                 '随机　' +
                   group.department +
                   '　' +
-                  person.name +
-                  '（' +
-                  person.code +
-                  '）　命中第 ' +
+                  [person.name, person.post, person.grade].filter(Boolean).join(' · ') +
+                  '　命中第 ' +
                   (index + 1) +
                   ' / ' +
                   n +
@@ -266,7 +266,9 @@
           lines.push(
             '',
             '当前名单',
-            ...current.map((p) => p.department + '　' + p.name + '（' + p.code + '）'),
+            ...current.map(
+              (p) => p.department + '　' + [p.name, p.post, p.grade].filter(Boolean).join(' · '),
+            ),
           )
         if (file !== $('#file').files[0] || input !== $('#commit').value.toLowerCase()) return
         message.textContent = input

@@ -66,7 +66,9 @@ try {
   await fill(
     'rows',
     ['赵一', '田二', '钱三', '刘四', '王五', '陈六', '张七', '吴八']
-      .map((name, i) => ['Z' + i, name, i % 2 ? '采购管理部' : '财务管理部', '经理'].join('\t'))
+      .map((name, i) =>
+        [i + 1, name, '经理', '二级正职', i % 2 ? '采购管理部' : '财务管理部'].join('\t'),
+      )
       .join('\n'),
   )
   await click('dialog [type=submit]')

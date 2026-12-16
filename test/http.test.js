@@ -107,7 +107,7 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
   let id, commit
   await t.test('批量导入回滚，名额校验，排除指定人员，快照锁定', async () => {
     for (const name of ['甲', '乙']) await admin('save', { table: 'departments', name })
-    const rows = ['甲', '甲', '甲', '乙', '乙'].map((d, i) => ['E' + i, '候选' + i, d, '经理'])
+    const rows = ['甲', '甲', '甲', '乙', '乙'].map((d, i) => ['候选' + i, '经理', '二级正职', d])
     await admin('batch', { rows: [...rows, rows[0]] }, 400)
     assert.equal((await admin('state')).people.length, 0)
     await admin('batch', { rows })
@@ -118,6 +118,8 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
     id = r.id
     commit = r.commit
     assert.equal(r.seed, undefined)
+    assert.equal(r.snapshot.fixed.grade, '二级正职')
+    assert.ok(!('code' in r.snapshot.fixed))
     assert.equal(r.snapshot.groups[0].pool.length, 2)
     assert.ok(!r.snapshot.groups[0].pool.some((p) => p.id === 1))
     await op('lock', { ...config, code: 'a1' }, 409)
@@ -171,7 +173,7 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
   })
 
   await t.test('指定多人、反复补抽、过期操作、候选耗尽及凭证校验', async () => {
-    await admin('batch', { rows: ['A', 'B', 'C'].map((v) => [v, v, '乙', '经理']) })
+    await admin('batch', { rows: ['A', 'B', 'C'].map((v) => [v, '经理', '', '乙']) })
     const input = {
       code: 'A3',
       name: '补抽',

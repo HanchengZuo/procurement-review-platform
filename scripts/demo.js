@@ -71,8 +71,7 @@ if (!one('SELECT id FROM departments LIMIT 1'))
     for (const name of deps) run('INSERT INTO departments(name) VALUES(?)', name)
     names.forEach((name, i) =>
       run(
-        'INSERT INTO people(code,name,dept,post) VALUES(?,?,?,?)',
-        'E' + (1001 + i),
+        'INSERT INTO people(name,dept,post) VALUES(?,?,?)',
         name,
         (i % 8) + 1,
         ['项目经理', '业务主管', '部门经理', '业务专员'][Math.floor(i / 8) % 4],
@@ -93,7 +92,7 @@ if (!one('SELECT id FROM departments LIMIT 1'))
         dept,
         department: deps[dept - 1],
         count: j ? 2 : 1 + (i % 3),
-        pool: all('SELECT id,name,code,post FROM people WHERE dept=? ORDER BY id', dept),
+        pool: all('SELECT id,name,post,grade FROM people WHERE dept=? ORDER BY id', dept),
       }))
       const id = lock(ctx, {
         version: 'PRP-1',

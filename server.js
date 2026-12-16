@@ -182,9 +182,20 @@ function save(ctx, b, pw) {
   if (b.id && !before) fail('记录不存在')
   const v = { name: str(b.name, 40), active: b.active === false ? 0 : 1 }
   if (table === 'people') {
-    v.code = str(b.code, 32)
+    v.grade = str(b.grade || '', 40, 0)
     v.post = str(b.post || '', 40, 0)
     v.dept = byId('departments', b.dept).id
+    if (
+      one(
+        'SELECT id FROM people WHERE name=? AND dept=? AND post=? AND grade=? AND id!=?',
+        v.name,
+        v.dept,
+        v.post,
+        v.grade,
+        b.id || 0,
+      )
+    )
+      fail('该部门已有相同姓名、岗位和岗级的人员')
   }
   if (table === 'users') {
     if (before?.username === 'root' || b.id === ctx.user.id) fail('不能编辑 root 或当前登录账号')
@@ -230,13 +241,13 @@ function lockDraw(ctx, b) {
   const fixed = ids.map(
     (id) =>
       one(
-        `SELECT p.id,p.name,p.code,p.post,d.name department,p.dept FROM people p
+        `SELECT p.id,p.name,p.post,p.grade,d.name department,p.dept FROM people p
     JOIN departments d ON p.dept=d.id WHERE p.active AND d.active AND p.id=?`,
         id,
       ) || fail('指定人员不可用'),
   )
   const candidates = (dept) =>
-    all('SELECT id,name,code,post FROM people WHERE dept=? AND active ORDER BY id', dept).filter(
+    all('SELECT id,name,post,grade FROM people WHERE dept=? AND active ORDER BY id', dept).filter(
       (p) => !excluded.has(p.id),
     )
   let total = fixed.length
@@ -294,7 +305,7 @@ function supplement(ctx, b, execute) {
     const original = pools.find((g) => g.department === department)
     const dept = original?.dept ?? fixedList(s).find((p) => p.department === department)?.dept
     const active = all(
-      'SELECT p.id,p.name,p.code,p.post FROM people p JOIN departments d ON d.id=p.dept WHERE p.dept=? AND d.active AND p.active ORDER BY p.id',
+      'SELECT p.id,p.name,p.post,p.grade FROM people p JOIN departments d ON d.id=p.dept WHERE p.dept=? AND d.active AND p.active ORDER BY p.id',
       dept,
     )
     const eligible = new Set(active.map((p) => p.id))
@@ -392,14 +403,12 @@ async function api(ctx, path, b) {
     if (!Array.isArray(b.rows) || !b.rows.length || b.rows.length > 500) fail('请每次导入 1 至 500 人')
     return transaction(() => {
       const ids = b.rows.map((row, i) => {
-        if (!Array.isArray(row) || row.length < 3 || row.length > 4)
-          fail('第 ' + (i + 1) + ' 行列数有误')
-        const [code, name, department, post] = row
+        if (!Array.isArray(row) || ![4, 5].includes(row.length)) fail('第 ' + (i + 1) + ' 行列数有误')
+        if (row.length === 5 && !/^\d+$/.test(String(row[0]).trim())) fail('首列应为序号')
+        const [name, post, grade, department] = row.slice(-4)
         const d = one('SELECT id FROM departments WHERE name=?', str(department, 40))
         if (!d) fail('第 ' + (i + 1) + ' 行部门不存在，请先新增对应部门')
-        if (one('SELECT id FROM people WHERE code=?', str(code, 32)))
-          fail('第 ' + (i + 1) + ' 行工号重复')
-        return save(ctx, { table: 'people', code, name, dept: d.id, post }).id
+        return save(ctx, { table: 'people', grade, name, dept: d.id, post }).id
       })
       return { count: ids.length }
     })

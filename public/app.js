@@ -58,6 +58,7 @@ let S,
   record,
   logs
 const dept = (id) => S.departments.find((d) => d.id === id)
+const personLabel = (p) => [p.name, p.post, p.grade].filter(Boolean).join(' · ')
 const eligible = (p) => p.active && dept(p.dept)?.active
 const pool = (id) => S.people.filter((p) => eligible(p) && p.dept === Number(id))
 const go = (k) => {
@@ -245,7 +246,7 @@ function listPage() {
           : '',
     ) +
     `
-  <section class="card"><form id="search" class="toolbar"><div class="input-wrap">${icon('search')}<input aria-label="搜索" type="search" maxlength="64" name="q" placeholder="搜索${{ logs: '项目、操作人或评审人员', records: '项目名称、编号或发起人', people: '姓名、工号或岗位', departments: '部门名称', users: '姓名或账号' }[page]}"></div>
+  <section class="card"><form id="search" class="toolbar"><div class="input-wrap">${icon('search')}<input aria-label="搜索" type="search" maxlength="64" name="q" placeholder="搜索${{ logs: '项目、操作人或评审人员', records: '项目名称、编号或发起人', people: '姓名、岗位或岗级', departments: '部门名称', users: '姓名或账号' }[page]}"></div>
   ${filters.length ? `<select aria-label="筛选" name="filter">${options([['', page === 'people' ? '全部部门' : '全部状态'], ...filters], '')}</select>` : ''}
   ${submit('查询')}${button('重置', 'reset', '', 'secondary')}</form><div id="list"></div></section>`
   renderList().catch((e) => toast(e.message))
@@ -276,7 +277,7 @@ async function renderList() {
         return (!filter || status(r) === filter) && matches(r.name, r.code, r.actor)
       return (
         (!filter || r.dept === Number(filter)) &&
-        matches(r.name, r.code || '', r.post || '', r.username || '')
+        matches(r.name, r.grade || '', r.post || '', r.username || '')
       )
     })
     total = rows.length
@@ -285,12 +286,12 @@ async function renderList() {
     if (page === 'records') content = recordsTable(part)
     if (page === 'people')
       content = table(
-        ['姓名', '工号', '部门', '岗位', '抽取状态', admin ? '操作' : ''],
+        ['姓名', '部门', '岗位', '岗级', '抽取状态', admin ? '操作' : ''],
         part.map((r) => [
           '<strong>' + esc(r.name) + '</strong>',
-          esc(r.code),
           esc(dept(r.dept).name),
           esc(r.post || '—'),
+          esc(r.grade || '—'),
           eligible(r) ? badge('可抽取') : badge(r.active ? '部门已停用' : '已停用', 'gray'),
           edit(r),
         ]),
@@ -333,14 +334,14 @@ function edit(id) {
   ${field(page === 'departments' ? '部门名称' : '姓名', 'name', r.name, 'required maxlength="40"')}
   ${
     page === 'people'
-      ? field('工号', 'code', r.code, 'required maxlength="32"') +
-        select(
+      ? select(
           '所属部门',
           'dept',
           S.departments.map((d) => [d.id, d.name + (d.active ? '' : '（已停用）')]),
           r.dept,
         ) +
-        field('岗位（选填）', 'post', r.post, 'maxlength="40"')
+        field('岗位（选填）', 'post', r.post, 'maxlength="40"') +
+        field('岗级（选填）', 'grade', r.grade, 'maxlength="40"')
       : ''
   }
   ${page === 'users' ? field('登录账号', 'username', r.username, 'required maxlength="32" ' + (id ? 'readonly' : '')) + select('角色', 'role', Object.entries(roles), r.role || 'user') + password(id ? '重置密码（留空则不修改）' : '初始密码', 'password', 'new-password', !id) + '<p>新设密码需在下次登录时修改。编辑用户会使其原有登录失效。</p>' : ''}
@@ -386,7 +387,7 @@ function renderGroups() {
             ['', '请选择人员'],
             ...pool(f.dept)
               .filter((p) => !selected.has(p.id) || p.id === Number(f.id))
-              .map((p) => [p.id, p.name + ' · ' + p.code]),
+              .map((p) => [p.id, personLabel(p)]),
           ],
           f.id,
         )}</div>`,
@@ -430,7 +431,7 @@ function review() {
   if (assigned() > 1000) return toast('评审总人数不能超过 1000 人')
   const names = d.fixed.map((f) => {
     const p = S.people.find((p) => p.id === Number(f.id))
-    return dept(p.dept).name + ' · ' + p.name + '（' + p.code + '）'
+    return dept(p.dept).name + ' · ' + personLabel(p)
   })
   const rows = []
   for (const g of d.groups) {
@@ -629,13 +630,12 @@ async function shareResult(id, download = false, n = null) {
   }
 }
 
-const namesOf = (people) =>
-  people.map((p) => esc(p.department + ' · ' + p.name + '（' + p.code + '）')).join('、')
+const namesOf = (people) => people.map((p) => esc(p.department + ' · ' + personLabel(p))).join('、')
 const poolInfo = (groups) =>
   groups
     .map(
       (g) =>
-        `<h4>${esc(g.department)}　${g.pool.length} 人中抽取 ${g.count} 人</h4><p>${g.pool.map((p) => esc(p.name + '（' + p.code + '）')).join('、')}</p>`,
+        `<h4>${esc(g.department)}　${g.pool.length} 人中抽取 ${g.count} 人</h4><p>${g.pool.map((p) => esc(personLabel(p))).join('、')}</p>`,
     )
     .join('')
 const randomNonce = () =>
@@ -660,12 +660,12 @@ function showRecord(r) {
   const pending = !r.finished
   const results = r.results
     ? table(
-        ['姓名', '工号', '部门', '岗位', '产生方式', '命中位置'],
+        ['姓名', '部门', '岗位', '岗级', '产生方式', '命中位置'],
         (r.current || r.results).map((p) => [
           '<strong>' + esc(p.name) + '</strong>',
-          esc(p.code),
           esc(p.department),
           esc(p.post || '—'),
+          esc(p.grade || '—'),
           badge(p.method, p.method === '指定' ? 'orange' : 'blue'),
           p.size ? p.index + ' / ' + p.size : '—',
         ]),
@@ -701,7 +701,7 @@ function showRecord(r) {
     }
     ${r.results ? `<div class="notice">${icon('shield-check')}${r.verified ? '承诺值与抽取结果复算一致' : '校验失败，请联系管理员'}。命中位置为本轮排序中的序号 / 本轮剩余人数。 <a href="/verify.html" download>下载离线复核工具</a></div>` : ''}
     ${fixed.length ? '<p>指定人员　' + namesOf(fixed) + '</p>' : ''}
-    <details ${pending ? 'open' : ''}><summary>已锁定的候选名单</summary>${poolInfo(s.groups)}${(s.reserves || []).map((g) => `<h4>${esc(g.department)} · 仅供补抽</h4><p>${g.pool.map((p) => esc(p.name + '（' + p.code + '）')).join('、') || '暂无候选人'}</p>`).join('')}</details>
+    <details ${pending ? 'open' : ''}><summary>已锁定的候选名单</summary>${poolInfo(s.groups)}${(s.reserves || []).map((g) => `<h4>${esc(g.department)} · 仅供补抽</h4><p>${g.pool.map((p) => esc(personLabel(p))).join('、') || '暂无候选人'}</p>`).join('')}</details>
     <details ${pending ? 'open' : ''}><summary>抽取校验信息</summary>
     <p>服务器承诺值 <button class="link" data-act="copy">复制</button></p><code>${r.commit}</code>
     ${r.finished ? '<p>服务器种子</p><code>' + r.seed + '</code>' : ''}
@@ -798,7 +798,7 @@ async function handle(btn) {
     case 'batch':
       return modal(
         '批量导入评审人员',
-        `<form id="batch"><p>从 Excel 复制以下四列，粘贴时不含表头。部门需已建好，工号不得重复，每次最多 500 人。任一行有误时整批不导入。</p><label>工号　姓名　部门　岗位（可选）<textarea name="rows" rows="9" required placeholder="请在此粘贴表格数据"></textarea></label>${actions('确认导入')}</form>`,
+        `<form id="batch"><p>从 Excel 复制以下四列，粘贴时不含表头。可在首列附带序号，部门需已建好，岗位和岗级可留空，每次最多 500 人。任一行有误时整批不导入。</p><label>姓名　岗位　岗级　部门<textarea name="rows" rows="9" required placeholder="请在此粘贴表格数据"></textarea></label>${actions('确认导入')}</form>`,
         true,
       )
     case 'edit':
@@ -828,8 +828,12 @@ async function handle(btn) {
       return modal(
         '可抽取人员',
         table(
-          ['姓名', '工号', '岗位'],
-          availablePool(draft.groups[id].dept).map((p) => [esc(p.name), esc(p.code), esc(p.post)]),
+          ['姓名', '岗位', '岗级'],
+          availablePool(draft.groups[id].dept).map((p) => [
+            esc(p.name),
+            esc(p.post || '—'),
+            esc(p.grade || '—'),
+          ]),
         ),
       )
     case 'add':

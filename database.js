@@ -23,6 +23,10 @@ export function transaction(fn) {
     throw e
   }
 }
+const peopleSchema = `CREATE TABLE IF NOT EXISTS people(
+ id INTEGER PRIMARY KEY,name TEXT NOT NULL,
+ dept INTEGER NOT NULL REFERENCES departments(id),post TEXT NOT NULL,grade TEXT NOT NULL DEFAULT '',active INTEGER DEFAULT 1);
+`
 db.exec(`
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
@@ -35,9 +39,7 @@ CREATE TABLE IF NOT EXISTS sessions(
  token TEXT PRIMARY KEY,uid INTEGER REFERENCES users(id),expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS departments(
  id INTEGER PRIMARY KEY,name TEXT UNIQUE NOT NULL,active INTEGER DEFAULT 1);
-CREATE TABLE IF NOT EXISTS people(
- id INTEGER PRIMARY KEY,code TEXT UNIQUE NOT NULL COLLATE NOCASE,name TEXT NOT NULL,
- dept INTEGER NOT NULL REFERENCES departments(id),post TEXT NOT NULL,active INTEGER DEFAULT 1);
+${peopleSchema}
 CREATE TABLE IF NOT EXISTS records(
  id INTEGER PRIMARY KEY,code TEXT UNIQUE NOT NULL COLLATE NOCASE,uid INTEGER REFERENCES users(id),
  snapshot TEXT NOT NULL,seed TEXT NOT NULL,stamp TEXT NOT NULL,created INTEGER NOT NULL,
@@ -54,6 +56,14 @@ WHEN OLD.finished IS NOT NULL OR OLD.snapshot!=NEW.snapshot OR OLD.seed!=NEW.see
  OR OLD.uid!=NEW.uid OR OLD.code!=NEW.code OR OLD.created!=NEW.created OR OLD.id!=NEW.id
  BEGIN SELECT RAISE(ABORT,'immutable'); END;
 `)
+if (all('PRAGMA table_info(people)').some((c) => c.name === 'code')) {
+  transaction(() => {
+    db.exec(`ALTER TABLE people RENAME TO old_people;
+ ${peopleSchema}
+ INSERT INTO people(id,name,dept,post,active) SELECT id,name,dept,post,active FROM old_people;
+ DROP TABLE old_people;`)
+  })
+}
 if (!all('PRAGMA table_info(sessions)').some((c) => c.name === 'acting')) {
   db.exec('ALTER TABLE sessions ADD COLUMN acting INTEGER REFERENCES users(id)')
 }
