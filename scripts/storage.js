@@ -129,7 +129,7 @@ export function describe(m) {
     m.users +
     '，部门 ' +
     m.departments +
-    '，人员 ' +
+    '，专家 ' +
     m.people +
     '，抽取 ' +
     m.records +

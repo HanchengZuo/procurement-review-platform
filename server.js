@@ -195,7 +195,7 @@ function save(ctx, b, pw) {
         b.id || 0,
       )
     )
-      fail('该部门已有相同姓名、岗位和岗级的人员')
+      fail('该部门已有相同姓名、岗位和岗级的专家')
   }
   if (table === 'users') {
     if (before?.username === 'root' || b.id === ctx.user.id) fail('不能编辑 root 或当前登录账号')
@@ -224,11 +224,22 @@ function save(ctx, b, pw) {
 }
 function lockDraw(ctx, b) {
   check(ctx.canDraw)
-  if (b.revision !== revision()) fail('人员库已更新，请刷新页面后重新核对名单', 409)
+  if (b.revision !== revision()) fail('专家库已更新，请刷新页面后重新核对名单', 409)
   const name = str(b.name, 100),
     code = str(b.code, 60).normalize('NFKC').trim().toUpperCase()
   if (!code) fail('请填写项目编号')
   if (one('SELECT id FROM records WHERE code=?', code)) fail('该项目编号已锁定，请在抽取记录中查看', 409)
+  const { planned } = b
+  if (!Number.isSafeInteger(planned) || planned < 1) fail('项目预定人数须为正整数')
+  const reviewAt = str(b.reviewAt, 16),
+    location = str(b.location, 160)
+  const instant = new Date(reviewAt + ':00Z')
+  if (
+    !/^[1-9]\d{3}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(reviewAt) ||
+    !Number.isFinite(instant.getTime()) ||
+    instant.toISOString().slice(0, 16) !== reviewAt
+  )
+    fail('请填写有效的评审时间')
   const ids = Array.isArray(b.fixed) ? b.fixed : b.fixed ? [b.fixed] : []
   const excluded = new Set(ids)
   if (
@@ -237,14 +248,14 @@ function lockDraw(ctx, b) {
     excluded.size !== ids.length ||
     ids.some((id) => !Number.isSafeInteger(id))
   )
-    fail('指定人员重复或人数无效')
+    fail('指定专家重复或人数无效')
   const fixed = ids.map(
     (id) =>
       one(
         `SELECT p.id,p.name,p.post,p.grade,d.name department,p.dept FROM people p
     JOIN departments d ON p.dept=d.id WHERE p.active AND d.active AND p.id=?`,
         id,
-      ) || fail('指定人员不可用'),
+      ) || fail('指定专家不可用'),
   )
   const candidates = (dept) =>
     all('SELECT id,name,post,grade FROM people WHERE dept=? AND active ORDER BY id', dept).filter(
@@ -274,6 +285,9 @@ function lockDraw(ctx, b) {
     version: 'PRP-1',
     code,
     name,
+    planned,
+    reviewAt,
+    location,
     total,
     actor: ctx.actor,
     created: Date.now(),
@@ -295,7 +309,7 @@ function supplement(ctx, b, execute) {
   const ids = new Set(Array.isArray(b.removed) ? b.removed : [])
   const removed = r.current.filter((p) => ids.has(p.id))
   if (!ids.size || ids.size !== removed.length || ids.size !== b.removed.length)
-    fail('请选择当前名单中无法参加的人员')
+    fail('请选择当前名单中无法参加的专家')
   const used = new Set([...r.results, ...r.rounds.flatMap((x) => x.results)].map((p) => p.id))
   const s = r.snapshot
   const pools = [...s.groups, ...(s.reserves || []), ...r.rounds.flatMap((x) => x.snapshot.groups)]

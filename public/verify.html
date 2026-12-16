@@ -70,7 +70,7 @@
   </style>
   <main>
     <h1>抽取凭证离线复核</h1>
-    <p>采购评审人员抽取管理平台　·　PRP-1</p>
+    <p>采购评审专家抽取管理平台　·　PRP-1</p>
     <p>
       选择平台导出的 JSON
       文件，按锁定顺序重算每轮命中位置和结果。文件只在本机处理。此工具适用于已完成的抽取。
@@ -141,7 +141,7 @@
           const expected = [],
             seen = new Set()
           for (const p of Array.isArray(s.fixed) ? s.fixed : s.fixed ? [s.fixed] : []) {
-            ensure(!seen.has(p.id), '指定人员重复')
+            ensure(!seen.has(p.id), '指定专家重复')
             seen.add(p.id)
             expected.push({ ...p, method: '指定' })
             lines.push(
@@ -157,7 +157,7 @@
               '名额异常',
             )
             for (const p of pool) {
-              ensure(!seen.has(p.id), '人员重复')
+              ensure(!seen.has(p.id), '专家重复')
               seen.add(p.id)
             }
             for (let i = 0; i < group.count; i++) {
@@ -252,7 +252,7 @@
               const slot = slots.get(old.id)
               ensure(
                 slot !== undefined && JSON.stringify(current[slot]) === JSON.stringify(old),
-                '剔除人员异常',
+                '剔除专家异常',
               )
               current[slot] = round.results[next++]
               used.add(current[slot].id)
@@ -276,6 +276,13 @@
           : '文件内部复算一致。未提供事先留存的承诺值。'
         details.textContent = [
           s.name + '　' + s.code,
+          ...(s.reviewAt
+            ? [
+                '项目预定人数　' + s.planned + ' 人',
+                '评审时间（北京时间）　' + s.reviewAt.replace('T', ' '),
+                '评审地点　' + s.location,
+              ]
+            : []),
           s.actor + '　共 ' + s.total + ' 人',
           '',
           ...lines,

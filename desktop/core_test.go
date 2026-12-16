@@ -38,7 +38,7 @@ func TestCache(t *testing.T) {
 		t.Fatal("password")
 	}
 	version = "1.2.0"
-	path := "../dist/采购评审人员抽取管理平台.exe"
+	path := "../dist/采购评审专家抽取管理平台.exe"
 	if exist(path) {
 		if msg, e := checkUpdate(path); e != nil || !strings.Contains(msg, "有可用更新") {
 			t.Fatal(msg, e)

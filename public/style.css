@@ -1263,15 +1263,20 @@ textarea {
 .result-actions {
   flex-wrap: wrap;
 }
-.image-page {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  border-top: 1px solid var(--line);
-  padding: 14px 0;
+.venue {
+  margin-top: 20px;
 }
-.image-page button:first-child {
-  margin-left: auto;
+#preview canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin-top: 18px;
+}
+#draw input[type='datetime-local'] {
+  min-width: 0;
+  width: 100%;
 }
 @media (max-width: 760px) {
   .result-actions {

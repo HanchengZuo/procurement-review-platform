@@ -95,6 +95,9 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
     assert.equal((await admin('logs')).total, 0)
   })
   const config = {
+    planned: 9,
+    reviewAt: '2027-01-08T09:30',
+    location: '第一会议室',
     code: 'A1',
     name: '采购测试',
     total: 4,
@@ -105,7 +108,7 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
     ],
   }
   let id, commit
-  await t.test('批量导入回滚，名额校验，排除指定人员，快照锁定', async () => {
+  await t.test('批量导入回滚，名额校验，排除指定专家，快照锁定', async () => {
     for (const name of ['甲', '乙']) await admin('save', { table: 'departments', name })
     const rows = ['甲', '甲', '甲', '乙', '乙'].map((d, i) => ['候选' + i, '经理', '二级正职', d])
     await admin('batch', { rows: [...rows, rows[0]] }, 400)
@@ -114,7 +117,17 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
     config.revision = (await op('state')).revision
     await op('lock', { ...config, total: 3 }, 400)
     await op('lock', { ...config, groups: [{ dept: 1, count: 3 }] }, 400)
+    for (const extra of [
+      { planned: 0 },
+      { planned: 1.5 },
+      { planned: '3' },
+      { reviewAt: '2027-02-29T09:00' },
+      { location: '  ' },
+    ])
+      await op('lock', { ...config, ...extra }, 400)
     const r = await op('lock', config)
+    assert.equal(r.snapshot.planned, 9)
+    assert.equal(r.snapshot.total, 4)
     id = r.id
     commit = r.commit
     assert.equal(r.seed, undefined)
@@ -175,6 +188,9 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
   await t.test('指定多人、反复补抽、过期操作、候选耗尽及凭证校验', async () => {
     await admin('batch', { rows: ['A', 'B', 'C'].map((v) => [v, '经理', '', '乙']) })
     const input = {
+      planned: 9,
+      reviewAt: '2027-01-08T09:30',
+      location: '第一会议室',
       code: 'A3',
       name: '补抽',
       revision: (await aud('state')).revision,

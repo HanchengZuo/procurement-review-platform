@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const title = "采购评审人员抽取管理平台"
+const title = "采购评审专家抽取管理平台"
 const startKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 const entry = "ProcurementReviewPlatform"
 
@@ -208,7 +208,7 @@ func refresh(s snapshot, reset bool) {
 	moveBtn.SetEnabled(!s.Incoming)
 	startBtn.SetEnabled(!s.Running && !s.Paused && !s.Incoming)
 	stopBtn.SetEnabled(s.Running)
-	stats.SetText(fmt.Sprintf("在库人员  %d 人      抽取记录  %d 条", s.People, s.Records))
+	stats.SetText(fmt.Sprintf("在库专家  %d 人      抽取记录  %d 条", s.People, s.Records))
 	t := "暂无备份"
 	if s.Last > 0 {
 		t = time.UnixMilli(int64(s.Last)).Format("2006-01-02 15:04:05")

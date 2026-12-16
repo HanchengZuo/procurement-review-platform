@@ -281,7 +281,7 @@ async function migrate() {
   const backup = await pause(root, 'migration')
   const dir = join(root, 'exports', 'PRP-' + Date.now())
   mkdirSync(join(dir, 'incoming'), { recursive: true })
-  if (exe) copyFileSync(exe, join(dir, '采购评审人员抽取管理平台.exe'))
+  if (exe) copyFileSync(exe, join(dir, '采购评审专家抽取管理平台.exe'))
   else
     for (const name of readdirSync(root)) {
       if (['app', 'runtime'].includes(name) || /\.bat$|^使用说明\.txt$/.test(name))

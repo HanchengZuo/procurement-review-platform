@@ -53,7 +53,7 @@ with ZipFile(output, 'w', ZIP_DEFLATED, compresslevel=6) as out:
     out.writestr(prefix+'使用说明.txt',guide.replace('\n','\r\n').encode('utf-8-sig'))
 with ZipFile(output) as check:
     assert not check.testzip()
-target=base/'dist'/'采购评审人员抽取管理平台.exe'
+target=base/'dist'/'采购评审专家抽取管理平台.exe'
 target.parent.mkdir(exist_ok=True)
 subprocess.run([go,'build','-trimpath','-buildvcs=false','-ldflags',f'-s -w -H windowsgui -X main.version={version}','-o',str(target),'.'],cwd=desktop,env=env,check=True)
 footer='PRP-WIN64 '+version+' '+hashlib.sha256(target.read_bytes()).hexdigest()

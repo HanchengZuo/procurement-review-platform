@@ -103,7 +103,15 @@ test('便携版停机迁移、备份、恢复、升级和防回退', async (t) =
     ],
   })
   const revision = (await api('state')).revision
-  const config = { revision, name: '测试', total: 1, groups: [{ dept: 1, count: 1 }] }
+  const config = {
+    planned: 9,
+    reviewAt: '2027-01-08T09:30',
+    location: '第一会议室',
+    revision,
+    name: '测试',
+    total: 1,
+    groups: [{ dept: 1, count: 1 }],
+  }
   const { id } = await api('lock', { ...config, code: 'A' })
   const { results } = await api('finish', { id, nonce: secret() })
   await api('lock', { ...config, code: 'B' })

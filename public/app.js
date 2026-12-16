@@ -1,13 +1,13 @@
 const $ = (s) => document.querySelector(s)
 const app = $('#app'),
   dialog = $('dialog')
-const site = '采购评审人员抽取管理平台'
+const site = '采购评审专家抽取管理平台'
 const roles = { admin: '管理员', user: '普通用户' }
 const pages = {
   home: ['工作台', 'layout-dashboard'],
   draw: ['发起抽取', 'shuffle'],
   records: ['抽取记录', 'history'],
-  people: ['评审人员库', 'users'],
+  people: ['评审专家库', 'users'],
   departments: ['部门管理', 'building-2'],
   users: ['用户管理', 'user-cog'],
   logs: ['抽取日志', 'scroll-text'],
@@ -106,7 +106,7 @@ function login(change = false) {
     <header>${brand}</header>
     <div class="login-main"><div class="intro"><img src="/art.svg" alt=""><h2>公开透明 · 随机抽取 · 全程留痕</h2></div>
     <form class="login-card" id="${change ? 'password' : 'login'}">
-    <h1>${change ? '设置新密码' : '账号登录'}</h1><p>${change ? '首次登录请先修改初始密码' : '欢迎使用采购评审人员抽取管理平台'}</p>
+    <h1>${change ? '设置新密码' : '账号登录'}</h1><p>${change ? '首次登录请先修改初始密码' : '欢迎使用采购评审专家抽取管理平台'}</p>
     ${change ? password('初始密码', 'old', 'current-password') + password('新密码', 'password') + password('确认新密码', 'repeat') : `<label>账号<div class="input-wrap">${icon('user-round')}<input name="username" placeholder="请输入账号" required maxlength="32" autocomplete="username"></div></label>${password('密码', 'password', 'current-password')}`}
     <div class="error" role="alert"></div>${submit(change ? '确认修改' : '登 录')}
     ${change ? button('退出登录', 'logout', '', 'link') : `<small>${icon('shield-check', 16)}连续输错 5 次密码，账号将冻结 15 分钟</small>`}</form></div>
@@ -157,6 +157,9 @@ async function route() {
     draft = {
       name: '',
       code: '',
+      planned: '',
+      reviewAt: '',
+      location: '',
       fixed: [],
       groups: [{ dept: '', count: 3 }],
     }
@@ -184,7 +187,7 @@ function recordsTable(rows) {
         (r.finished && !r.reason && (admin || r.uid === S.me.id)
           ? button('重新抽取', 'redraw', '', 'link', r.id)
           : '') +
-        (r.finished && !r.reason ? button('复制结果图', 'copy-result', '', 'link', r.id) : ''),
+        (r.finished && !r.reason ? button('通知图', 'notices', '', 'link', r.id) : ''),
     ]),
     '暂无抽取记录',
   )
@@ -193,7 +196,7 @@ function home() {
   const today = day(Date.now())
   const done = S.records.filter((r) => r.finished && !r.reason)
   const stats = [
-    ['可抽取人员', S.people.filter(eligible).length, '人', 'users', 'blue', 'people'],
+    ['可抽取专家', S.people.filter(eligible).length, '人', 'users', 'blue', 'people'],
     [
       '启用部门',
       S.departments.filter((d) => d.active).length,
@@ -218,13 +221,13 @@ function home() {
       `<span class="date">${icon('calendar-days', 16)}${today.replace('-', ' 年 ').replace('-', ' 月 ')} 日</span>`,
     ) +
     `
-    <section class="banner"><div><h2>评审人员抽取</h2><p>按部门随机抽取，支持指定多名评审人员，全程可追溯。</p>
+    <section class="banner"><div><h2>评审专家抽取</h2><p>按部门随机抽取，支持指定多名评审专家，全程可追溯。</p>
     ${canDraw ? button('发起抽取', 'new', 'plus', 'white') : button('查看抽取记录', 'history', 'history', 'white')}</div><img src="/art.svg" alt=""></section>
     <div class="stats">${stats.map(([name, n, unit, i, c, k]) => `<a class="card stat" href="#${k}"><b class="${c}">${icon(i, 25)}</b><div>${name}<div><strong>${n}</strong> ${unit}</div></div></a>`).join('')}</div>
     ${S.backup ? `<div class="backup-state ${S.backup.failed ? 'warning' : ''}">${icon('database', 16)} ${S.backup.failed ? '自动备份或异地复制异常，请检查服务器 logs/maintenance.log' : S.backup.time ? '最近自动备份　' + date(S.backup.time) : '暂无自动备份'}<span>${[S.backup.daily ? '每日 ' + String(S.backup.hour).padStart(2, '0') + ':00' : '', S.backup.draw ? '抽取后备份' : ''].filter(Boolean).join(' · ') || '自动备份已关闭'} · 本地保留 ${S.backup.days} 天</span></div>` : ''}
     <section class="card"><div class="section-title"><h2>最近抽取记录</h2><a href="#records">查看全部 ${icon('chevron-right', 15)}</a></div>${recordsTable(S.records.slice(0, 6))}</section>`
 }
-const labels = { people: '评审人员', departments: '部门', users: '用户' }
+const labels = { people: '评审专家', departments: '部门', users: '用户' }
 function listPage() {
   const canEdit = admin && labels[page]
   const filters =
@@ -246,7 +249,7 @@ function listPage() {
           : '',
     ) +
     `
-  <section class="card"><form id="search" class="toolbar"><div class="input-wrap">${icon('search')}<input aria-label="搜索" type="search" maxlength="64" name="q" placeholder="搜索${{ logs: '项目、操作人或评审人员', records: '项目名称、编号或发起人', people: '姓名、岗位或岗级', departments: '部门名称', users: '姓名或账号' }[page]}"></div>
+  <section class="card"><form id="search" class="toolbar"><div class="input-wrap">${icon('search')}<input aria-label="搜索" type="search" maxlength="64" name="q" placeholder="搜索${{ logs: '项目、操作人或评审专家', records: '项目名称、编号或发起人', people: '姓名、岗位或岗级', departments: '部门名称', users: '姓名或账号' }[page]}"></div>
   ${filters.length ? `<select aria-label="筛选" name="filter">${options([['', page === 'people' ? '全部部门' : '全部状态'], ...filters], '')}</select>` : ''}
   ${submit('查询')}${button('重置', 'reset', '', 'secondary')}</form><div id="list"></div></section>`
   renderList().catch((e) => toast(e.message))
@@ -354,10 +357,14 @@ function edit(id) {
     ],
     r.active ?? 1,
   )}
-  ${page === 'departments' ? '<p>停用后，该部门全部人员将暂停参与新抽取。</p>' : ''}
+  ${page === 'departments' ? '<p>停用后，该部门全部专家将暂停参与新抽取。</p>' : ''}
   ${actions()}</form>`,
   )
 }
+const schedule = (s) =>
+  s.reviewAt
+    ? `<p>项目预定人数　${esc(s.planned)} 人　·　评审时间（北京时间）　${esc(s.reviewAt.replace('T', ' '))}</p><p>评审地点　${esc(s.location)}</p>`
+    : '<p>历史项目未登记预定人数、评审时间及地点。</p>'
 function drawPage() {
   $('main').innerHTML =
     title('发起抽取', button('抽取规则', 'rules', 'circle-help', 'link')) +
@@ -365,8 +372,10 @@ function drawPage() {
   <form class="card setup" id="draw">
   <section><h2><b>1</b>项目基本信息</h2>
     <div class="grid">${field('项目名称', 'name', draft.name, 'required maxlength="100" placeholder="请输入采购项目名称"')}${field('项目编号', 'code', draft.code, 'required maxlength="60" placeholder="每个项目编号仅可使用一次"')}</div>
+    <div class="grid">${field('项目预定人数', 'planned', draft.planned, 'required min="1" step="1" placeholder="仅作记录，不限制抽取人数"', 'number')}${field('评审时间（北京时间）', 'reviewAt', draft.reviewAt, 'required min="1000-01-01T00:00" max="9999-12-31T23:59"', 'datetime-local')}</div>
+    <div class="venue">${field('评审地点', 'location', draft.location, 'required maxlength="160" placeholder="请填写详细地址及会议室"')}</div>
   </section>
-  <section><h2><b>2</b>指定评审人员 <small>选填，未指定时填 0</small></h2><div class="grid">${field('指定人数', 'fixedCount', 0, 'required min="0" max="' + Math.min(999, S.people.filter(eligible).length) + '"', 'number')}</div><div id="fixed"></div></section>
+  <section><h2><b>2</b>指定评审专家 <small>选填，未指定时填 0</small></h2><div class="grid">${field('指定人数', 'fixedCount', 0, 'required min="0" max="' + Math.min(999, S.people.filter(eligible).length) + '"', 'number')}</div><div id="fixed"></div></section>
   <section><h2><b>3</b>分配随机抽取名额</h2><div id="groups"></div>
   ${button('添加部门', 'add', 'plus', 'link')}</section>
   <section class="foot"><div id="summary"></div>${submit('核对抽取范围', 'arrow-right')}</section></form>`
@@ -381,10 +390,10 @@ function renderGroups() {
     .map(
       (f, i) =>
         `<div class="grid">${select('所在部门 ' + (i + 1), 'fixedDept' + i, choices, f.dept)}${select(
-          '指定人员 ' + (i + 1),
+          '指定专家 ' + (i + 1),
           'fixedPerson' + i,
           [
-            ['', '请选择人员'],
+            ['', '请选择专家'],
             ...pool(f.dept)
               .filter((p) => !selected.has(p.id) || p.id === Number(f.id))
               .map((p) => [p.id, personLabel(p)]),
@@ -405,13 +414,13 @@ function renderGroups() {
         g.dept,
       )}
     ${field('抽取人数', 'count' + i, g.count, 'required min="1" max="1000"', 'number')}
-    <div class="availability">${g.dept ? button('可抽 ' + available.length + ' 人', 'pool', 'users', 'link', i) : '请选择有可用人员的部门'}</div>
+    <div class="availability">${g.dept ? button('可抽 ' + available.length + ' 人', 'pool', 'users', 'link', i) : '请选择有可用专家的部门'}</div>
     ${d.groups.length > 1 ? button('移除', 'remove', 'trash-2', 'bare', i) : ''}</div>`
     })
     .join('')
   $('[data-act="add"]').disabled = d.groups.length >= deps.length
   if (!deps.length)
-    $('#groups').innerHTML += '<p class="notice">尚无可用人员，请先启用部门并添加评审人员。</p>'
+    $('#groups').innerHTML += '<p class="notice">尚无可用专家，请先启用部门并添加评审专家。</p>'
   summarize()
 }
 const availablePool = (id) => pool(id).filter((p) => !draft.fixed.some((f) => Number(f.id) === p.id))
@@ -424,7 +433,7 @@ function summarize() {
     ) &&
     assigned() <= 1000
   $('#summary').innerHTML =
-    `评审总人数 <strong>${assigned()}</strong> 人　指定 ${draft.fixed.length} 人　随机 ${assigned() - draft.fixed.length} 人　${ready ? badge('名额已分配') : badge('待核对人员', 'orange')}`
+    `评审总人数 <strong>${assigned()}</strong> 人　指定 ${draft.fixed.length} 人　随机 ${assigned() - draft.fixed.length} 人　${ready ? badge('名额已分配') : badge('待核对专家', 'orange')}`
 }
 function review() {
   const d = draft
@@ -443,20 +452,18 @@ function review() {
   modal(
     '核对抽取范围',
     `<form id="confirm"><h3>${esc(d.name)} · ${esc(d.code)}</h3>
-  <p>共 ${assigned()} 人，${names.length ? '指定 ' + esc(names.join('、')) : '全部随机抽取'}</p>
-  ${table(['部门', '可抽人数', '名额', '候选人员'], rows)}
+  ${schedule(d)}<p>实际抽取共 ${assigned()} 人，${names.length ? '指定 ' + esc(names.join('、')) : '全部随机抽取'}</p>
+  ${table(['部门', '可抽人数', '名额', '候选专家'], rows)}
   <div class="notice">确认后将锁定名单和名额，项目编号不可重复使用。请核对无误后继续。</div>
   ${actions('确认并锁定')}</form>`,
     true,
   )
 }
-const rules = `<div class="prose"><h3>1　确定抽取范围</h3><p>可指定多名评审人员，系统自动合计人数，其余按部门分配，至少随机抽取 1 人。停用人员、停用部门和已指定人员不参与随机抽取。</p>
-<h3>2　锁定候选名单</h3><p>按人员库内部编号从小到大固定名单。服务器生成 256 位随机种子，先公布与名单绑定的 SHA-256 承诺值。可在执行前复制留存。</p>
-<h3>3　执行与复核</h3><p>点击执行时，浏览器再生成 256 位随机数。系统合并双方随机输入，使用 HMAC-SHA256 生成随机值，按部门依次等概率抽取，命中后移出候选池。执行后公布双方随机值和每一步的命中位置，可导出凭证离线复算。</p><h3>4　重新抽取</h3><p>发起人或管理员勾选无法参加的人员并填写原因后，从原部门剩余候选人中随机补齐。历次入选者不会再次入选，历史记录全部保留。</p></div>`
-// Size the rows from the locked result, never from today's personnel directory.
-function resultPages(r) {
-  if (!r.verified || !r.finished || r.reason || !r.results?.length)
-    throw Error('仅支持已完成且复算通过的抽取')
+const rules = `<div class="prose"><h3>1　确定抽取范围</h3><p>可指定多名评审专家，系统自动合计人数，其余按部门分配，至少随机抽取 1 人。停用专家、停用部门和已指定专家不参与随机抽取。</p>
+<h3>2　锁定候选名单</h3><p>按专家库内部编号从小到大固定名单。服务器生成 256 位随机种子，先公布与名单绑定的 SHA-256 承诺值。可在执行前复制留存。</p>
+<h3>3　执行与复核</h3><p>点击执行时，浏览器再生成 256 位随机数。系统合并双方随机输入，使用 HMAC-SHA256 生成随机值，按部门依次等概率抽取，命中后移出候选池。执行后公布双方随机值和每一步的命中位置，可导出凭证离线复算。</p><h3>4　重新抽取</h3><p>发起人或管理员勾选无法参加的专家并填写原因后，从原部门剩余候选人中随机补齐。历次入选者不会再次入选，历史记录全部保留。</p></div>`
+// Only the selected recipient and project fields enter the image renderer.
+function noticeCanvas(s, person) {
   const ctx = document.createElement('canvas').getContext('2d')
   const font = (size, bold = false) =>
     (bold ? '600 ' : '400 ') + size + 'px "PingFang SC","Microsoft YaHei",sans-serif'
@@ -470,166 +477,121 @@ function resultPages(r) {
     }
     return lines
   }
-  const s = r.snapshot
-  const titleLines = wrap(s.name, 944, 42, true)
+  const titleLines = wrap(s.name, 944, 44, true)
   const codes = wrap('项目编号　' + s.code, 944, 28)
-  const header = 192 + titleLines.length * 58 + codes.length * 42
-  const pages = [{ height: 0, rows: [] }]
-  ;(r.current || r.results).forEach((p, i) => {
-    const names = wrap(p.name, 248, 35, true)
-    const departments = wrap(p.department, 432, 33)
-    const height = Math.max(names.length, departments.length) * 46 + 42
-    let page = pages.at(-1)
-    if (page.height + height > 2200) {
-      page = { height: 0, rows: [] }
-      pages.push(page)
-    }
-    page.rows.push({ names, departments, height, index: i + 1, method: p.method })
-    page.height += height
-  })
-  function render(n) {
-    const page = pages[n]
-    const canvas = document.createElement('canvas')
-    canvas.width = 1080
-    canvas.height = header + page.height + 214
-    const c = canvas.getContext('2d')
-    const ink = '#132949',
-      gray = '#586c88',
-      blue = '#1858d8'
-    function box(x, y, w, h, color, radius = 0) {
-      c.fillStyle = color
-      c.beginPath()
-      if (radius && c.roundRect) c.roundRect(x, y, w, h, radius)
-      else c.rect(x, y, w, h)
-      c.fill()
-    }
-    function text(value, x, y, size, color = ink, bold = false, align = 'left') {
-      c.font = font(size, bold)
-      c.fillStyle = color
-      c.textAlign = align
-      c.textBaseline = 'middle'
-      c.fillText(value, x, y)
-    }
-    box(0, 0, 1080, canvas.height, '#fff')
-    const gradient = c.createLinearGradient(0, 0, 1080, 220)
-    gradient.addColorStop(0, '#1747bd')
-    gradient.addColorStop(1, '#3181f9')
-    box(0, 0, 1080, header, gradient)
-    c.strokeStyle = '#ffffff20'
-    c.lineWidth = 2
-    for (let i = 0; i < 10; i++) {
-      c.beginPath()
-      c.arc(1110, 0, 140 + i * 18, 0, Math.PI * 2)
-      c.stroke()
-    }
-    text('采购评审人员抽取结果', 64, 65, 34, '#fff', true)
-    text(
-      '共 ' +
-        s.total +
-        ' 人' +
-        (pages.length > 1 ? '   ·   第 ' + (n + 1) + ' / ' + pages.length + ' 页' : ''),
-      1016,
-      65,
-      30,
-      '#fff',
-      true,
-      'right',
-    )
-    box(64, 108, 952, 2, '#ffffff45')
-    titleLines.forEach((v, i) => text(v, 64, 166 + i * 58, 42, 'white', true))
-    codes.forEach((v, i) => text(v, 64, 168 + titleLines.length * 58 + i * 42, 28, '#e0edff'))
-    let top = header
-    box(0, top, 1080, 80, '#eef4ff')
-    for (const [v, x] of [
-      ['序号', 64],
-      ['姓名', 184],
-      ['所属部门', 456],
-      ['产生方式', 904],
-    ])
-      text(v, x, top + 40, 29, gray, true)
-    top += 80
-    for (const row of page.rows) {
-      const mid = top + row.height / 2
-      text(String(row.index).padStart(2, '0'), 68, mid, 30, gray)
-      for (const [lines, x, size] of [
-        [row.names, 184, 35],
-        [row.departments, 456, 33],
-      ]) {
-        lines.forEach((v, i) =>
-          text(v, x, mid + (i - (lines.length - 1) / 2) * 46, size, ink, x === 184),
-        )
-      }
-      const fixed = row.method === '指定'
-      box(904, mid - 26, 116, 52, fixed ? '#fff1da' : '#eaf2ff', 12)
-      text(row.method, 962, mid, 29, fixed ? '#a35b00' : blue, true, 'center')
-      top += row.height
-      box(64, top - 1, 952, 1, '#dce4ef')
-    }
-    text(
-      '抽取时间（北京时间）  ' +
-        date(r.rounds?.at(-1)?.finished || r.finished) +
-        (r.rounds?.length ? '   ·   第 ' + r.rounds.length + ' 次补抽' : ''),
-      64,
-      top + 48,
-      28,
-      ink,
-    )
-    text(site, 64, top + 94, 25, gray)
-    text('仅供内部使用', 1016, top + 94, 25, gray, false, 'right')
+  const header = 200 + titleLines.length * 60 + codes.length * 42
+  const greeting = wrap(person.name + '，您好！', 944, 44, true)
+  const venue = wrap(s.location || '另行通知', 860, 38, true)
+  const panel = header + greeting.length * 60 + 185
+  const canvas = document.createElement('canvas')
+  canvas.width = 1080
+  canvas.height = panel + venue.length * 54 + 414
+  const c = canvas.getContext('2d')
+  const ink = '#132949',
+    gray = '#586c88',
+    blue = '#1858d8'
+  function box(x, y, w, h, color, radius = 0) {
+    c.fillStyle = color
+    c.beginPath()
+    if (radius && c.roundRect) c.roundRect(x, y, w, h, radius)
+    else c.rect(x, y, w, h)
+    c.fill()
+  }
+  function text(value, x, y, size, color = ink, bold = false, align = 'left') {
+    c.font = font(size, bold)
+    c.fillStyle = color
+    c.textAlign = align
+    c.textBaseline = 'middle'
+    c.fillText(value, x, y)
+  }
+  box(0, 0, 1080, canvas.height, '#fff')
+  const gradient = c.createLinearGradient(0, 0, 1080, 220)
+  gradient.addColorStop(0, '#1747bd')
+  gradient.addColorStop(1, '#3181f9')
+  box(0, 0, 1080, header, gradient)
+  c.strokeStyle = '#ffffff20'
+  c.lineWidth = 2
+  for (let i = 0; i < 10; i++) {
+    c.beginPath()
+    c.arc(1110, 0, 140 + i * 18, 0, Math.PI * 2)
+    c.stroke()
+  }
+  text('采购评审通知', 64, 66, 38, '#fff', true)
+  text('仅限本人查阅', 1016, 66, 26, '#eaf2ff', false, 'right')
+  box(64, 108, 952, 2, '#ffffff45')
+  titleLines.forEach((v, i) => text(v, 64, 166 + i * 60, 44, 'white', true))
+  codes.forEach((v, i) => text(v, 64, 166 + titleLines.length * 60 + i * 42, 28, '#e0edff'))
+  greeting.forEach((v, i) => text(v, 64, header + 80 + i * 60, 44, ink, true))
+  text(
+    person.method === '指定' ? '您已被指定为本项目的评审专家。' : '您已被抽中担任本项目的评审专家。',
+    64,
+    panel - 68,
+    36,
+  )
+  box(64, panel, 952, 239 + venue.length * 54, '#eff5ff', 24)
+  text('评审时间（北京时间）', 108, panel + 54, 28, blue, true)
+  text(s.reviewAt?.replace('T', '  ') || '另行通知', 108, panel + 113, 42, ink, true)
+  box(108, panel + 159, 864, 2, '#d8e5f9')
+  text('评审地点', 108, panel + 208, 28, blue, true)
+  venue.forEach((v, i) => text(v, 108, panel + 265 + i * 54, 38, ink, true))
+  text('请按时参加评审。如无法出席，请及时联系项目经办人。', 64, canvas.height - 110, 32)
+  text(site, 64, canvas.height - 48, 25, gray)
+  return canvas
+}
+function notices(r, selected) {
+  if (!r.verified) throw Error('抽取结果未通过复核')
+  record = r
+  const recipients = r.current.map((p) => [
+    p.id,
+    p.name + ' · ' + p.department + (p.post ? ' · ' + p.post : ''),
+  ])
+  modal(
+    '评审通知图',
+    `${select('收件专家', 'recipient', [['', '请选择一名专家'], ...recipients], selected || '')}
+ <div id="preview"></div>
+ <div class="actions result-actions">${button('返回详情', 'record', '', 'secondary', r.id)}${button('下载', 'save-notice', 'download', 'secondary')}${button('复制通知图', 'copy-notice', 'copy')}</div>`,
+  )
+  const picker = dialog.querySelector('select')
+  function update() {
+    const person = r.current.find((p) => p.id === Number(picker.value))
+    for (const button of dialog.querySelectorAll('[data-act$="-notice"]')) button.disabled = !person
+    $('#preview').replaceChildren()
+    if (person) $('#preview').append(noticeCanvas(r.snapshot, person))
+  }
+  picker.onchange = update
+  update()
+}
+async function shareNotice(download) {
+  const id = record.id
+  const recipient = Number(dialog.querySelector('select').value)
+  const person = record.current.find((p) => p.id === recipient)
+  if (!person) throw Error('请选择收件专家')
+  const png = api('record', { id }).then((fresh) => {
+    const current = fresh.current?.find((p) => p.id === recipient)
+    if (!fresh.verified || !current) throw Error('该专家已不在当前名单，请重新打开通知图')
     return new Promise((resolve, reject) =>
-      canvas.toBlob(
-        (blob) => (blob ? resolve(blob) : reject(Error('结果图生成失败，请重试'))),
+      noticeCanvas(fresh.snapshot, current).toBlob(
+        (blob) => (blob ? resolve(blob) : reject(Error('通知图生成失败'))),
         'image/png',
       ),
     )
+  })
+  if (!download && navigator.clipboard?.write && window.ClipboardItem) {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+      toast(person.name + '的通知图已复制，请单独发送给本人')
+      return
+    } catch {
+      /* Fall back to downloading the same image. */
+    }
   }
-  return { render, count: pages.length }
-}
-function savePNG(blob, id, n) {
   const link = document.createElement('a')
-  link.href = URL.createObjectURL(blob)
-  link.download = '评审抽取结果-' + id + '-' + (n + 1) + '.png'
+  link.href = URL.createObjectURL(await png)
+  link.download = '评审通知-' + id + '-' + person.name + '.png'
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+  if (!download) toast('浏览器未允许复制，已下载通知图')
 }
-async function shareResult(id, download = false, n = null) {
-  // Pass a pending Blob to ClipboardItem during the click, including on Safari.
-  const source = api('record', { id })
-  const pages = source.then(resultPages)
-  const png = pages.then((p) => {
-    if (p.count > 1 && n === null) throw Error('分页')
-    return p.render(n ?? 0)
-  })
-  try {
-    if (download) {
-      savePNG(await png, id, n ?? 0)
-      return
-    }
-    if (!navigator.clipboard?.write || !window.ClipboardItem) throw Error('无法复制')
-    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
-    toast('结果图已复制，可直接粘贴到聊天窗口')
-  } catch {
-    const blob = await png.catch(() => null)
-    const p = await pages
-    if (p.count > 1 && n === null) {
-      record = await source
-      modal(
-        '分图发送',
-        `<p>名单较长，已按顺序分成 ${p.count} 张，每张都标有页码。</p>` +
-          Array.from(
-            { length: p.count },
-            (_, i) =>
-              `<div class="image-page">第 ${i + 1} 张 ${button('复制', 'copy-page', 'copy', 'link', i)}${button('下载', 'save-page', 'download', 'link', i)}</div>`,
-          ).join(''),
-      )
-      return
-    }
-    if (!blob) throw Error('结果图生成失败，请重试')
-    savePNG(blob, id, n ?? 0)
-    toast('浏览器未允许复制，已改为下载 PNG 图片')
-  }
-}
-
 const namesOf = (people) => people.map((p) => esc(p.department + ' · ' + personLabel(p))).join('、')
 const poolInfo = (groups) =>
   groups
@@ -647,7 +609,7 @@ function redrawForm(r) {
   modal(
     '重新抽取',
     `<form id="redraw"><h3>${esc(r.snapshot.name)} · 第 ${r.rounds.length + 1} 次补抽</h3>
- <p>请勾选无法参加的人员。其余人员保留，空缺从原部门随机补齐，历次入选人员均不再入池。</p>
+ <p>请勾选无法参加的专家。其余专家保留，空缺从原部门随机补齐，历次入选专家均不再入池。</p>
  ${r.current.map((p) => `<label class="replacement"><input type="checkbox" name="removed" value="${p.id}">${namesOf([p])} · ${p.method}</label>`).join('')}
  ${field('重新抽取原因（必填）', 'reason', '', 'required maxlength="200" placeholder="请说明无法参加评审的原因"')}
  ${actions('核对补抽范围')}</form>`,
@@ -660,7 +622,7 @@ function showRecord(r) {
   const pending = !r.finished
   const results = r.results
     ? table(
-        ['姓名', '部门', '岗位', '岗级', '产生方式', '命中位置'],
+        ['姓名', '部门', '岗位', '岗级', '产生方式', '命中位置', '通知图'],
         (r.current || r.results).map((p) => [
           '<strong>' + esc(p.name) + '</strong>',
           esc(p.department),
@@ -668,6 +630,7 @@ function showRecord(r) {
           esc(p.grade || '—'),
           badge(p.method, p.method === '指定' ? 'orange' : 'blue'),
           p.size ? p.index + ' / ' + p.size : '—',
+          r.verified ? button('预览', 'notice', '', 'link', p.id) : '—',
         ]),
       )
     : ''
@@ -676,6 +639,7 @@ function showRecord(r) {
     `
     <div class="result-title"><h2>${esc(s.name)}</h2>${badge(status(r), r.reason ? 'gray' : pending ? 'orange' : 'green')}</div>
     <p>${esc(s.code)}　·　${s.total} 人　·　${esc(s.actor)}　·　${date(s.created)} 发起</p>
+    ${schedule(s)}
     ${r.reason ? '<p>作废原因　' + esc(r.reason) + '</p>' : ''}
     ${r.finished ? '<p>' + date(r.finished) + (r.reason ? ' 作废' : ' 完成抽取') + '</p>' : ''}
     ${r.rounds?.length ? `<h3>当前名单 · 已补抽 ${r.rounds.length} 次</h3>` : ''}
@@ -700,7 +664,7 @@ function showRecord(r) {
         : ''
     }
     ${r.results ? `<div class="notice">${icon('shield-check')}${r.verified ? '承诺值与抽取结果复算一致' : '校验失败，请联系管理员'}。命中位置为本轮排序中的序号 / 本轮剩余人数。 <a href="/verify.html" download>下载离线复核工具</a></div>` : ''}
-    ${fixed.length ? '<p>指定人员　' + namesOf(fixed) + '</p>' : ''}
+    ${fixed.length ? '<p>指定专家　' + namesOf(fixed) + '</p>' : ''}
     <details ${pending ? 'open' : ''}><summary>已锁定的候选名单</summary>${poolInfo(s.groups)}${(s.reserves || []).map((g) => `<h4>${esc(g.department)} · 仅供补抽</h4><p>${g.pool.map((p) => esc(personLabel(p))).join('、') || '暂无候选人'}</p>`).join('')}</details>
     <details ${pending ? 'open' : ''}><summary>抽取校验信息</summary>
     <p>服务器承诺值 <button class="link" data-act="copy">复制</button></p><code>${r.commit}</code>
@@ -709,7 +673,7 @@ function showRecord(r) {
     ${
       r.results
         ? table(
-            ['部门', '计数器', '随机值', '命中序号', '抽中人员'],
+            ['部门', '计数器', '随机值', '命中序号', '抽中专家'],
             r.results
               .filter((p) => p.size)
               .map((p) => [esc(p.department), p.counter, p.word, p.index, esc(p.name)]),
@@ -721,7 +685,7 @@ function showRecord(r) {
     <div class="actions result-actions">${pending && admin ? button('作废', 'void', '', 'danger') : ''}${button('关闭', 'close', '', 'secondary')}
     ${pending ? (r.uid === S.me.id && canDraw ? button('执行抽取', 'finish', 'shuffle') : '') : button('导出凭证', 'export', 'download', 'secondary')}
     ${r.verified && (admin || r.uid === S.me.id) ? button('重新抽取', 'redraw', '', 'secondary', r.id) : ''}
-    ${r.verified ? button('下载图片', 'save-result', 'download', 'secondary', r.id) + button('复制结果图', 'copy-result', 'copy', 'primary', r.id) : ''}</div>`,
+    ${r.verified ? button('生成通知图', 'notices', 'copy', 'primary', r.id) : ''}</div>`,
     true,
   )
 }
@@ -797,7 +761,7 @@ async function handle(btn) {
       return modal('抽取规则', rules)
     case 'batch':
       return modal(
-        '批量导入评审人员',
+        '批量导入评审专家',
         `<form id="batch"><p>从 Excel 复制以下四列，粘贴时不含表头。可在首列附带序号，部门需已建好，岗位和岗级可留空，每次最多 500 人。任一行有误时整批不导入。</p><label>姓名　岗位　岗级　部门<textarea name="rows" rows="9" required placeholder="请在此粘贴表格数据"></textarea></label>${actions('确认导入')}</form>`,
         true,
       )
@@ -826,7 +790,7 @@ async function handle(btn) {
     }
     case 'pool':
       return modal(
-        '可抽取人员',
+        '可抽取专家',
         table(
           ['姓名', '岗位', '岗级'],
           availablePool(draft.groups[id].dept).map((p) => [
@@ -842,12 +806,13 @@ async function handle(btn) {
     case 'remove':
       draft.groups.splice(id, 1)
       return renderGroups()
-    case 'copy-result':
-    case 'save-result':
-      return shareResult(id, act === 'save-result')
-    case 'copy-page':
-    case 'save-page':
-      return shareResult(record.id, act === 'save-page', id)
+    case 'notices':
+      return notices(await api('record', { id }))
+    case 'notice':
+      return notices(await api('record', { id: record.id }), id)
+    case 'copy-notice':
+    case 'save-notice':
+      return shareNotice(act === 'save-notice')
     case 'redraw':
       return redrawForm(await api('record', { id }))
     case 'record':
@@ -933,7 +898,7 @@ async function formSubmit(form) {
       break
     case 'redraw': {
       const removed = new FormData(form).getAll('removed').map(Number)
-      if (!removed.length || !b.reason.trim()) return toast('请勾选无法参加的人员并填写原因')
+      if (!removed.length || !b.reason.trim()) return toast('请勾选无法参加的专家并填写原因')
       const request = { id: record.id, round: record.rounds.length + 1, removed, reason: b.reason }
       const { snapshot: x, commit } = await api('preview-redraw', request)
       preview = { ...request, commit, created: x.created }
@@ -956,6 +921,9 @@ async function formSubmit(form) {
         revision: S.revision,
         name: draft.name,
         code: draft.code,
+        planned: Number(draft.planned),
+        reviewAt: draft.reviewAt,
+        location: draft.location,
         fixed: draft.fixed.map((f) => Number(f.id)),
         groups: draft.groups.map((g) => ({ dept: Number(g.dept), count: Number(g.count) })),
       })

@@ -76,6 +76,9 @@ try {
   await click('a[href="#draw"]')
   await fill('name', '信息系统建设项目')
   await fill('code', 'IT-01')
+  await fill('planned', '8')
+  await fill('reviewAt', '2027-01-08T09:30')
+  await fill('location', '总部三楼第一会议室')
   await fill('fixedCount', '2')
   await select('fixedDept0', 1)
   await select('fixedPerson0', 1)
@@ -115,7 +118,7 @@ try {
     })
     await click(selector)
     await page.waitForFunction(() =>
-      document.querySelector('#toast').textContent.includes('结果图已复制'),
+      document.querySelector('#toast').textContent.includes('通知图已复制'),
     )
     await page.keyboard.press('ControlOrMeta+v')
     await page.waitForFunction(() => window.pastedImage)
@@ -126,13 +129,33 @@ try {
   await click('dialog [data-act=redraw]')
   await click('input[value="1"][name=removed]')
   await click('input[value="2"][name=removed]')
-  await fill('reason', '人员出差')
+  await fill('reason', '专家出差')
   await click('#redraw [type=submit]')
   await click('#execute-redraw [type=submit]')
-  await page.waitForSelector('dialog [data-act=copy-result]')
-  await checkImage('dialog [data-act=copy-result]')
-  await download('dialog [data-act=save-result]', 'image.png')
+  await page.waitForSelector('dialog [data-act=notice]')
+  await page.evaluate(() => {
+    const proto = CanvasRenderingContext2D.prototype
+    const original = proto.fillText
+    proto.fillText = function (value, ...args) {
+      ;(this.canvas.labels ??= []).push(value)
+      return original.call(this, value, ...args)
+    }
+  })
+  await click('dialog [data-act=notice]')
+  await page.waitForSelector('#preview canvas')
+  const getLabels = () => page.locator('#preview canvas').evaluate((c) => c.labels.join(''))
+  const first = await getLabels()
+  assert.ok(
+    first.includes('2027-01-08') &&
+      first.includes('09:30') &&
+      first.includes('总部三楼第一会议室') &&
+      first.includes('IT-01'),
+  )
+  const recipient = await page.locator('[name=recipient]').inputValue()
+  await checkImage('dialog [data-act=copy-notice]')
+  await download('dialog [data-act=save-notice]', 'image.png')
   assert.equal(readFileSync(dir + '/image.png').toString('ascii', 1, 4), 'PNG')
+  await click('dialog [data-act=record]')
   await download('dialog [data-act=export]', 'report.json')
   await download('dialog a[download]', 'verify.html')
   const data = JSON.parse(readFileSync(dir + '/report.json'))
@@ -145,12 +168,25 @@ try {
   assert.equal(data.results[0].id, 1)
   assert.equal(data.results.filter((p) => p.department === '采购管理部').length, 2)
   await act('close')
-  await checkImage('main [data-act=copy-result]')
+  assert.equal(data.snapshot.planned, 8)
+  await click('main [data-act=notices]')
+  await page.waitForSelector('[name=recipient]')
+  assert.ok(await page.locator('[data-act=copy-notice]').isDisabled())
+  assert.equal(await page.locator('[name=recipient] option').count(), 6)
+  for (const p of data.current) {
+    await select('recipient', p.id)
+    const labels = await getLabels()
+    for (const other of [...data.current, ...data.results])
+      assert.equal(labels.includes(other.name), p.id === other.id)
+  }
+  await select('recipient', recipient)
+  await checkImage('dialog [data-act=copy-notice]')
   await page.evaluate(() =>
     Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }),
   )
-  await download('main [data-act=copy-result]', 'fallback.png')
+  await download('dialog [data-act=copy-notice]', 'fallback.png')
   assert.deepEqual(readFileSync(dir + '/fallback.png'), readFileSync(dir + '/image.png'))
+  await act('close')
   await page.setViewportSize({ width: 390, height: 844 })
   await act('menu')
   await click('a[href="#logs"]')
