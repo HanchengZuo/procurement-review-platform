@@ -36,6 +36,10 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
         headers: { cookie, 'Content-Type': 'application/json', 'X-PRP': '1' },
       })
       if (res.headers.has('set-cookie')) cookie = res.headers.get('set-cookie').split(';')[0]
+      if (path === 'document' && res.ok) {
+        assert.equal(res.status, status)
+        return Buffer.from(await res.arrayBuffer())
+      }
       const result = await res.json()
       assert.equal(res.status, status, path + ' ' + JSON.stringify(result).slice(0, 160))
       return result
@@ -96,6 +100,8 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
   })
   const config = {
     planned: 9,
+    procurement: '询比采购',
+    supervisor: '监督甲',
     reviewAt: '2027-01-08T09:30',
     location: '第一会议室',
     code: 'A1',
@@ -118,6 +124,8 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
     await op('lock', { ...config, total: 3 }, 400)
     await op('lock', { ...config, groups: [{ dept: 1, count: 3 }] }, 400)
     for (const extra of [
+      { procurement: '' },
+      { supervisor: '  ' },
       { planned: 0 },
       { planned: 1.5 },
       { planned: '3' },
@@ -189,6 +197,8 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
     await admin('batch', { rows: ['A', 'B', 'C'].map((v) => [v, '经理', '', '乙']) })
     const input = {
       planned: 9,
+      procurement: '询比采购',
+      supervisor: '监督甲',
       reviewAt: '2027-01-08T09:30',
       location: '第一会议室',
       code: 'A3',
@@ -202,7 +212,13 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
     assert.equal(snapshot.total, 3)
     assert.equal(snapshot.groups[0].pool.length, 3)
     const initial = await aud('finish', { id, nonce: secret() })
-    const req = { id, removed: [4], round: 1, reason: '出差' }
+    const file = {
+      name: '凭证.png',
+      data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    }
+    const req = { files: [file], id, removed: [4], round: 1, reason: '出差' }
+    await aud('preview-redraw', { ...req, files: [] }, 400)
+    await aud('preview-redraw', { ...req, files: [{ ...file, data: 'ZmFrZQ==' }] }, 400)
     await aud('preview-redraw', { ...req, reason: '  ' }, 400)
     await aud('preview-redraw', { ...req, removed: [99] }, 400)
     const other = client()
@@ -232,6 +248,40 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
     db.close()
     assert.equal(r.rounds.length, 2)
     assert.ok(verify(r))
+    const seal = { id, confirm: true, commit: r.commit, round: 2 }
+    await other('seal', seal, 403)
+    await aud('seal', { ...seal, round: 1 }, 409)
+    await aud('signed', { id, files: [file] }, 409)
+    const sealed = await aud('seal', seal)
+    assert.equal(sealed.confirmation.finished, r.rounds.at(-1).finished)
+    assert.equal(sealed.confirmation.organizer, r.rounds.at(-1).snapshot.actor)
+    await aud('seal', seal, 409)
+    await admin('preview-redraw', req, 409)
+    await admin('redraw', req, 409)
+    assert.equal((await other('record', { id })).documents.length, 0)
+    await other('document', { id, file: sealed.sealed.id }, 403)
+    const pdf = await aud('document', { id, file: sealed.sealed.id })
+    assert.equal(pdf.toString('ascii', 0, 5), '%PDF-')
+    assert.deepEqual(pdf, await admin('document', { id, file: sealed.sealed.id }))
+    const evidence = sealed.documents.find((f) => f.kind === 'evidence')
+    assert.equal((await aud('document', { id, file: evidence.id })).toString('base64'), file.data)
+    const signature = {
+      ...file,
+      data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN2sAAAAASUVORK5CYII=',
+    }
+    const archive = { id, sheet: sealed.sealed.id, files: [signature] }
+    await other('signed', archive, 403)
+    assert.ok((await aud('signed', archive)).signed)
+    await aud('signed', archive, 400)
+    const check = new DatabaseSync(dir + '/platform.sqlite')
+    assert.equal(inspect(check).records, 3)
+    assert.throws(() => check.exec('DELETE FROM documents'), /immutable/)
+    assert.throws(() => check.exec('UPDATE documents SET round=0'), /immutable/)
+    assert.throws(
+      () => check.exec(`INSERT INTO logs(action,detail) VALUES('重新抽取','{"id":${id}}')`),
+      /sealed/,
+    )
+    check.close()
     r.rounds[0].snapshot.reason = '篡改'
     assert.ok(!verify(r))
     assert.ok((await aud('chain')).ok)

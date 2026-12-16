@@ -1319,3 +1319,362 @@ textarea {
 #redraw label:has(input[name='reason']) {
   margin-top: 18px;
 }
+
+/* Draw workflow */
+.setup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: 22px;
+  align-items: start;
+}
+.draw-steps {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.draw-steps .card {
+  border: 1px solid #e3eaf4;
+}
+.draw-steps label,
+.draw-steps .grid > * {
+  min-width: 0;
+}
+.draw-steps .grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.project-fields label:last-child {
+  grid-column: 1/-1;
+}
+.setup h2 b {
+  border-radius: 8px;
+  background: #245ff4;
+  color: white;
+}
+.step-head,
+.archive-actions,
+.file-line,
+.quota dl div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.step-head > label {
+  flex: 0 0 120px;
+}
+.step-head p,
+.quota p,
+.upload small {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 7px 0 0;
+}
+#fixed .grid,
+.setup .group {
+  border-top: 1px solid var(--line);
+  padding-top: 17px;
+  margin-top: 18px;
+}
+.setup .group {
+  grid-template-columns: minmax(0, 1fr) 105px 110px 70px;
+  gap: 12px;
+}
+#groups {
+  margin: 0;
+}
+.quota {
+  padding: 24px;
+  position: sticky;
+  top: calc(var(--top) + 20px);
+}
+.quota h2 {
+  margin-bottom: 18px;
+}
+.count-block {
+  color: #355fba;
+  font-size: 13px;
+  background: linear-gradient(110deg, #ebf3ff, #f4f8ff);
+  border-radius: 10px;
+  padding: 16px 19px;
+}
+.count-block strong {
+  color: var(--blue);
+  font-size: 36px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.quota dl {
+  margin: 10px 0 16px;
+}
+.quota dl div {
+  border-bottom: 1px solid var(--line);
+  padding: 13px 0;
+  color: var(--muted);
+}
+.quota dd,
+.facts dd {
+  margin: 0;
+  color: #152a48;
+  font-weight: 500;
+}
+.quota .primary {
+  margin: 22px 0 5px;
+  width: 100%;
+}
+dialog.record-dialog {
+  width: min(1010px, 95vw);
+}
+.project-head h2 {
+  font-size: 21px;
+}
+.project-head p {
+  margin: 5px 0 0;
+}
+.facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px 26px;
+  background: #f6f8fc;
+  padding: 18px 20px;
+  border-radius: 10px;
+  margin: 16px 0 20px;
+}
+.facts dt {
+  color: var(--muted);
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+.facts dd {
+  line-height: 1.55;
+}
+.facts div:last-child {
+  grid-column: span 2;
+}
+.archive-panel {
+  border: 1px solid #d8e6ff;
+  background: #f6faff;
+  border-radius: 10px;
+  margin-bottom: 24px;
+  padding: 17px 20px;
+}
+.archive-panel h3 {
+  color: #214e99;
+}
+.list-title span {
+  font-weight: 400;
+  color: var(--muted);
+  margin-left: 8px;
+  font-size: 14px;
+}
+.history {
+  margin-top: 26px;
+}
+.history h3 {
+  margin-bottom: 15px;
+}
+.history article {
+  position: relative;
+  margin-left: 6px;
+  padding: 0 0 18px 19px;
+  border-left: 2px solid #e2ebff;
+}
+.history article:before {
+  content: '';
+  position: absolute;
+  background: var(--blue);
+  border: 3px solid #e3edff;
+  width: 8px;
+  height: 8px;
+  left: -8px;
+  top: 3px;
+  border-radius: 50%;
+}
+.history p {
+  margin: 6px 0;
+  color: #41516a;
+}
+.history small,
+.file-line small {
+  display: inline-block;
+  color: var(--muted);
+  margin-left: 12px;
+  font-size: 13px;
+}
+.history details {
+  padding: 6px 0;
+  border: none;
+}
+.history summary {
+  color: var(--blue);
+  font-size: 13px;
+}
+.file-line {
+  flex-wrap: wrap;
+  justify-content: start;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  margin-top: 11px;
+}
+.file-line .link {
+  white-space: normal;
+  word-break: break-all;
+  text-align: left;
+}
+.upload {
+  display: grid;
+  min-width: 0;
+}
+.upload input {
+  height: auto;
+  border: 1px dashed #94b2ee;
+  background: #f6f9ff;
+  padding: 12px;
+  display: block;
+}
+.upload input::file-selector-button {
+  color: var(--blue);
+  background: white;
+  border: 1px solid #d4e1fa;
+  border-radius: 6px;
+  padding: 8px 10px;
+  cursor: pointer;
+  margin-right: 10px;
+}
+.upload small {
+  font-weight: 400;
+  line-height: 1.6;
+}
+.seal-alert {
+  background: #fff6e8;
+  color: #984c00;
+  padding: 16px;
+  border-radius: 9px;
+}
+.seal-alert p {
+  color: #975922;
+  margin-top: 6px !important;
+}
+#seal .grid {
+  margin: 0;
+}
+.modal-body :is(.record-view, #seal) td,
+td:is([data-label='部门'], [data-label='归口部门'], [data-label='岗位'], [data-label='归口部门名称']) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 240px;
+}
+.record-view td:has(.badge) {
+  white-space: nowrap;
+}
+.record-view .table-wrap {
+  margin-top: 12px;
+}
+.record-view .actions {
+  padding-top: 16px;
+  margin-top: 0;
+}
+@media (max-width: 1150px) {
+  .setup {
+    grid-template-columns: minmax(0, 1fr) 214px;
+    gap: 14px;
+  }
+  .quota {
+    padding: 18px;
+  }
+  .setup .group {
+    grid-template-columns: minmax(0, 1fr) 88px 94px 64px;
+    gap: 9px;
+  }
+  .setup section {
+    padding: 20px;
+  }
+}
+@media (max-width: 960px) {
+  .setup {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .quota {
+    position: static;
+  }
+  .quota dl {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+  }
+  .quota dl div {
+    border: 0;
+  }
+  .quota .primary {
+    margin-top: 14px;
+  }
+}
+@media (max-width: 760px) {
+  .draw-steps .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .setup .group {
+    grid-template-columns: minmax(0, 1fr) 86px;
+  }
+  .step-head,
+  .archive-actions,
+  main td[data-label='操作'] {
+    flex-wrap: wrap;
+  }
+  .draw-steps .step-head > label {
+    flex: 1 1 100%;
+  }
+  .facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    padding: 14px;
+  }
+  .facts div:nth-last-child(-n + 2) {
+    grid-column: 1/-1;
+  }
+  .archive-panel {
+    padding: 14px;
+  }
+  .archive-actions button {
+    padding: 0 11px;
+  }
+  .history small,
+  .file-line small {
+    display: block;
+    margin: 4px 0;
+  }
+  .record-view table,
+  .record-view tbody,
+  .record-view tr,
+  .record-view td {
+    display: block;
+    width: 100%;
+  }
+  .record-view thead {
+    display: none;
+  }
+  .record-view tr {
+    border-top: 1px solid var(--line);
+    padding: 7px 0;
+  }
+  .record-view td[data-label],
+  main td[data-label] {
+    max-width: none;
+  }
+  .record-view td[data-label] {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    border: none;
+    padding: 5px 12px;
+    text-align: right;
+  }
+  .record-view td[data-label]:before {
+    content: attr(data-label);
+    flex: none;
+    color: var(--muted);
+  }
+  main td[data-label='操作'] .link {
+    margin: 0;
+  }
+}

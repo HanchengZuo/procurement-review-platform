@@ -8,7 +8,7 @@ const pages = {
   draw: ['发起抽取', 'shuffle'],
   records: ['抽取记录', 'history'],
   people: ['评审专家库', 'users'],
-  departments: ['部门管理', 'building-2'],
+  departments: ['归口部门管理', 'building-2'],
   users: ['用户管理', 'user-cog'],
   logs: ['抽取日志', 'scroll-text'],
 }
@@ -26,7 +26,9 @@ const submit = (text, i = '') =>
 const brand = `<div class="brand"><img src="/logo.svg" alt="">${site}</div>`
 const date = (t) => (t ? new Date(t).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }) : '—')
 const day = (t) => date(t).slice(0, 10)
-const status = (r) => (r.reason ? '已作废' : r.finished ? '已完成' : '待抽取')
+const canManage = (r) => admin || r.uid === S.me.id
+const status = (r) =>
+  r.signed ? '已归档' : r.sealed ? '已封存' : r.reason ? '已作废' : r.finished ? '已完成' : '待抽取'
 const badge = (s, c = 'green') => `<span class="badge ${c}">${esc(s)}</span>`
 const activeBadge = (v) => (v ? badge('已启用') : badge('已停用', 'gray'))
 const field = (label, name, value = '', opts = '', type = 'text') =>
@@ -82,6 +84,7 @@ function modal(title, content, wide = false) {
   dialog.className = wide ? 'wide' : ''
   dialog.innerHTML = `<div class="modal-head"><h2>${title}</h2><button class="bare" aria-label="关闭" data-act="close">${icon('x', 21)}</button></div><div class="modal-body">${content}</div>`
   dialog.showModal()
+  dialog.scrollTop = 0
 }
 async function api(path, body = {}) {
   const res = await fetch('/api/' + path, {
@@ -89,6 +92,8 @@ async function api(path, body = {}) {
     headers: { 'Content-Type': 'application/json', 'X-PRP': '1' },
     body: JSON.stringify({ ...body, view: S?.acting || 0 }),
   })
+  if (res.ok && path === 'document') return res.blob()
+  if (res.status === 413) throw Error('附件过大，请压缩后上传')
   const data = await res.json()
   if (!res.ok) {
     if (res.status === 401) {
@@ -158,6 +163,8 @@ async function route() {
       name: '',
       code: '',
       planned: '',
+      procurement: '',
+      supervisor: '',
       reviewAt: '',
       location: '',
       fixed: [],
@@ -180,14 +187,17 @@ function recordsTable(rows) {
       esc(r.actor.split(' (')[0]) + (r.actor.endsWith('[root 代操作]') ? ' · root 代操作' : ''),
       date(r.created).slice(0, 16),
       badge(
-        r.rounds ? '已补抽 ' + r.rounds + ' 次' : status(r),
+        !r.sealed && r.rounds ? '已补抽 ' + r.rounds + ' 次' : status(r),
         r.reason ? 'gray' : r.finished ? 'green' : 'orange',
       ),
       button(r.uid === S.me.id && !r.finished ? '继续抽取' : '查看详情', 'record', '', 'link', r.id) +
-        (r.finished && !r.reason && (admin || r.uid === S.me.id)
+        (r.finished && !r.reason && !r.sealed && canManage(r)
           ? button('重新抽取', 'redraw', '', 'link', r.id)
           : '') +
-        (r.finished && !r.reason ? button('通知图', 'notices', '', 'link', r.id) : ''),
+        (r.finished && !r.reason ? button('通知图', 'notices', '', 'link', r.id) : '') +
+        (r.finished && !r.reason && canManage(r)
+          ? button(r.sealed ? '下载确认单' : '生成确认单', 'sheet', '', 'link', r.id)
+          : ''),
     ]),
     '暂无抽取记录',
   )
@@ -198,7 +208,7 @@ function home() {
   const stats = [
     ['可抽取专家', S.people.filter(eligible).length, '人', 'users', 'blue', 'people'],
     [
-      '启用部门',
+      '启用归口部门',
       S.departments.filter((d) => d.active).length,
       '个',
       'building-2',
@@ -221,20 +231,20 @@ function home() {
       `<span class="date">${icon('calendar-days', 16)}${today.replace('-', ' 年 ').replace('-', ' 月 ')} 日</span>`,
     ) +
     `
-    <section class="banner"><div><h2>评审专家抽取</h2><p>按部门随机抽取，支持指定多名评审专家，全程可追溯。</p>
+    <section class="banner"><div><h2>评审专家抽取</h2><p>按归口部门随机抽取，支持指定多名评审专家，全程可追溯。</p>
     ${canDraw ? button('发起抽取', 'new', 'plus', 'white') : button('查看抽取记录', 'history', 'history', 'white')}</div><img src="/art.svg" alt=""></section>
     <div class="stats">${stats.map(([name, n, unit, i, c, k]) => `<a class="card stat" href="#${k}"><b class="${c}">${icon(i, 25)}</b><div>${name}<div><strong>${n}</strong> ${unit}</div></div></a>`).join('')}</div>
     ${S.backup ? `<div class="backup-state ${S.backup.failed ? 'warning' : ''}">${icon('database', 16)} ${S.backup.failed ? '自动备份或异地复制异常，请检查服务器 logs/maintenance.log' : S.backup.time ? '最近自动备份　' + date(S.backup.time) : '暂无自动备份'}<span>${[S.backup.daily ? '每日 ' + String(S.backup.hour).padStart(2, '0') + ':00' : '', S.backup.draw ? '抽取后备份' : ''].filter(Boolean).join(' · ') || '自动备份已关闭'} · 本地保留 ${S.backup.days} 天</span></div>` : ''}
     <section class="card"><div class="section-title"><h2>最近抽取记录</h2><a href="#records">查看全部 ${icon('chevron-right', 15)}</a></div>${recordsTable(S.records.slice(0, 6))}</section>`
 }
-const labels = { people: '评审专家', departments: '部门', users: '用户' }
+const labels = { people: '评审专家', departments: '归口部门', users: '用户' }
 function listPage() {
   const canEdit = admin && labels[page]
   const filters =
     page === 'people'
       ? S.departments.map((d) => [d.id, d.name])
       : page === 'records'
-        ? ['待抽取', '已完成', '已作废'].map((x) => [x, x])
+        ? ['待抽取', '已完成', '已封存', '已归档', '已作废'].map((x) => [x, x])
         : []
   $('main').innerHTML =
     title(
@@ -249,8 +259,8 @@ function listPage() {
           : '',
     ) +
     `
-  <section class="card"><form id="search" class="toolbar"><div class="input-wrap">${icon('search')}<input aria-label="搜索" type="search" maxlength="64" name="q" placeholder="搜索${{ logs: '项目、操作人或评审专家', records: '项目名称、编号或发起人', people: '姓名、岗位或岗级', departments: '部门名称', users: '姓名或账号' }[page]}"></div>
-  ${filters.length ? `<select aria-label="筛选" name="filter">${options([['', page === 'people' ? '全部部门' : '全部状态'], ...filters], '')}</select>` : ''}
+  <section class="card"><form id="search" class="toolbar"><div class="input-wrap">${icon('search')}<input aria-label="搜索" type="search" maxlength="64" name="q" placeholder="搜索${{ logs: '项目、操作人或评审专家', records: '项目名称、编号或发起人', people: '姓名、部门、岗位或岗级', departments: '归口部门名称', users: '姓名或账号' }[page]}"></div>
+  ${filters.length ? `<select aria-label="筛选" name="filter">${options([['', page === 'people' ? '全部归口部门' : '全部状态'], ...filters], '')}</select>` : ''}
   ${submit('查询')}${button('重置', 'reset', '', 'secondary')}</form><div id="list"></div></section>`
   renderList().catch((e) => toast(e.message))
 }
@@ -280,7 +290,14 @@ async function renderList() {
         return (!filter || status(r) === filter) && matches(r.name, r.code, r.actor)
       return (
         (!filter || r.dept === Number(filter)) &&
-        matches(r.name, r.grade || '', r.post || '', r.username || '')
+        matches(
+          r.name,
+          r.unit || '',
+          r.dept ? dept(r.dept)?.name : '',
+          r.grade || '',
+          r.post || '',
+          r.username || '',
+        )
       )
     })
     total = rows.length
@@ -289,19 +306,20 @@ async function renderList() {
     if (page === 'records') content = recordsTable(part)
     if (page === 'people')
       content = table(
-        ['姓名', '部门', '岗位', '岗级', '抽取状态', admin ? '操作' : ''],
+        ['姓名', '归口部门', '部门', '岗位', '岗级', '抽取状态', admin ? '操作' : ''],
         part.map((r) => [
           '<strong>' + esc(r.name) + '</strong>',
           esc(dept(r.dept).name),
+          esc(r.unit || '—'),
           esc(r.post || '—'),
           esc(r.grade || '—'),
-          eligible(r) ? badge('可抽取') : badge(r.active ? '部门已停用' : '已停用', 'gray'),
+          eligible(r) ? badge('可抽取') : badge(r.active ? '归口部门已停用' : '已停用', 'gray'),
           edit(r),
         ]),
       )
     if (page === 'departments')
       content = table(
-        ['部门名称', '在库人数', '可抽人数', '状态', admin ? '操作' : ''],
+        ['归口部门名称', '在库人数', '可抽人数', '状态', admin ? '操作' : ''],
         part.map((r) => [
           esc(r.name),
           S.people.filter((p) => p.dept === r.id).length,
@@ -330,18 +348,24 @@ async function renderList() {
 }
 function edit(id) {
   const r = S[page].find((v) => v.id === id) || {}
-  if (page === 'people' && !S.departments.length) return toast('请先在部门管理中新增部门')
+  if (page === 'people' && !S.departments.length) return toast('请先在归口部门管理中新增归口部门')
   modal(
     (id ? '编辑' : '新增') + labels[page],
     `<form id="edit" data-id="${id}">
-  ${field(page === 'departments' ? '部门名称' : '姓名', 'name', r.name, 'required maxlength="40"')}
+  ${field(page === 'departments' ? '归口部门名称' : '姓名', 'name', r.name, 'required maxlength="40"')}
   ${
     page === 'people'
       ? select(
-          '所属部门',
+          '归口部门',
           'dept',
           S.departments.map((d) => [d.id, d.name + (d.active ? '' : '（已停用）')]),
           r.dept,
+        ) +
+        field(
+          '部门（所在单位及部门）',
+          'unit',
+          r.unit,
+          'maxlength="120" placeholder="按实际单位填写，显示在确认单上"',
         ) +
         field('岗位（选填）', 'post', r.post, 'maxlength="40"') +
         field('岗级（选填）', 'grade', r.grade, 'maxlength="40"')
@@ -357,39 +381,60 @@ function edit(id) {
     ],
     r.active ?? 1,
   )}
-  ${page === 'departments' ? '<p>停用后，该部门全部专家将暂停参与新抽取。</p>' : ''}
+  ${page === 'departments' ? '<p>停用后，该归口部门全部专家将暂停参与新抽取。</p>' : ''}
   ${actions()}</form>`,
   )
 }
-const schedule = (s) =>
-  s.reviewAt
-    ? `<p>项目预定人数　${esc(s.planned)} 人　·　评审时间（北京时间）　${esc(s.reviewAt.replace('T', ' '))}</p><p>评审地点　${esc(s.location)}</p>`
-    : '<p>历史项目未登记预定人数、评审时间及地点。</p>'
+const schedule = (s) => {
+  const fields = [
+    ['采购方式', s.procurement],
+    ['监督人员', s.supervisor],
+    ['项目预定人数', s.planned ? s.planned + ' 人' : ''],
+    ['评审时间（北京时间）', s.reviewAt?.replace('T', ' ')],
+    ['评审地点', s.location],
+  ]
+  return `<dl class="facts">${fields.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v || '未登记')}</dd></div>`).join('')}</dl>`
+}
+const procurementField = (v) =>
+  field('采购方式', 'procurement', v, 'required maxlength="60" placeholder="如询比采购、公开招标"')
+const supervisorField = (v) =>
+  field('监督人员', 'supervisor', v, 'required maxlength="40" placeholder="输入确认单签字人姓名"')
 function drawPage() {
   $('main').innerHTML =
     title('发起抽取', button('抽取规则', 'rules', 'circle-help', 'link')) +
     `
-  <form class="card setup" id="draw">
-  <section><h2><b>1</b>项目基本信息</h2>
-    <div class="grid">${field('项目名称', 'name', draft.name, 'required maxlength="100" placeholder="请输入采购项目名称"')}${field('项目编号', 'code', draft.code, 'required maxlength="60" placeholder="每个项目编号仅可使用一次"')}</div>
-    <div class="grid">${field('项目预定人数', 'planned', draft.planned, 'required min="1" step="1" placeholder="仅作记录，不限制抽取人数"', 'number')}${field('评审时间（北京时间）', 'reviewAt', draft.reviewAt, 'required min="1000-01-01T00:00" max="9999-12-31T23:59"', 'datetime-local')}</div>
-    <div class="venue">${field('评审地点', 'location', draft.location, 'required maxlength="160" placeholder="请填写详细地址及会议室"')}</div>
-  </section>
-  <section><h2><b>2</b>指定评审专家 <small>选填，未指定时填 0</small></h2><div class="grid">${field('指定人数', 'fixedCount', 0, 'required min="0" max="' + Math.min(999, S.people.filter(eligible).length) + '"', 'number')}</div><div id="fixed"></div></section>
-  <section><h2><b>3</b>分配随机抽取名额</h2><div id="groups"></div>
-  ${button('添加部门', 'add', 'plus', 'link')}</section>
-  <section class="foot"><div id="summary"></div>${submit('核对抽取范围', 'arrow-right')}</section></form>`
+ <form class="setup" id="draw">
+ <div class="draw-steps">
+ <section class="card">
+ <h2><b>1</b>项目基本信息</h2>
+ <div class="grid project-fields">
+ ${field('项目名称', 'name', draft.name, 'required maxlength="100" placeholder="请输入采购项目名称"')}
+ ${field('项目编号', 'code', draft.code, 'required maxlength="60" placeholder="不可重复使用"')}
+ ${procurementField(draft.procurement)}
+ ${supervisorField(draft.supervisor)}
+ ${field('评审时间（北京时间）', 'reviewAt', draft.reviewAt, 'required min="1000-01-01T00:00" max="9999-12-31T23:59"', 'datetime-local')}
+ ${field('项目预定人数', 'planned', draft.planned, 'required min="1" step="1" placeholder="只留痕，不限制实际人数"', 'number')}
+ ${field('评审地点', 'location', draft.location, 'required maxlength="160" placeholder="详细地址及会议室，时间和地点将显示在通知图中"')}
+ </div></section>
+ <section class="card">
+ <div class="step-head"><div><h2><b>2</b>指定评审专家</h2><p>无需指定时填 0。已指定专家不再参与随机抽取。</p></div>
+ ${field('指定人数', 'fixedCount', 0, 'required min="0" max="' + Math.min(999, S.people.filter(eligible).length) + '"', 'number')}</div>
+ <div id="fixed"></div></section>
+ <section class="card"><div class="step-head"><h2><b>3</b>分配随机抽取名额</h2>${button('添加归口部门', 'add', 'plus', 'link')}</div>
+ <div id="groups"></div></section>
+ </div>
+ <div class="card quota"><h2>名额汇总</h2><div id="summary"></div>${submit('核对抽取范围', 'arrow-right')}<p>确认锁定后，项目资料及抽取范围将无法修改。</p></div></form>`
   renderGroups()
 }
 function renderGroups() {
   const d = draft
   const deps = S.departments.filter((dep) => dep.active && pool(dep.id).length)
-  const choices = [['', '请选择部门'], ...deps.map((dep) => [dep.id, dep.name])]
+  const choices = [['', '请选择归口部门'], ...deps.map((dep) => [dep.id, dep.name])]
   const selected = new Set(d.fixed.map((f) => Number(f.id)))
   $('#fixed').innerHTML = d.fixed
     .map(
       (f, i) =>
-        `<div class="grid">${select('所在部门 ' + (i + 1), 'fixedDept' + i, choices, f.dept)}${select(
+        `<div class="grid">${select('归口部门 ' + (i + 1), 'fixedDept' + i, choices, f.dept)}${select(
           '指定专家 ' + (i + 1),
           'fixedPerson' + i,
           [
@@ -406,7 +451,7 @@ function renderGroups() {
     .map((g, i) => {
       const available = availablePool(g.dept)
       return `<div class="group">${select(
-        '抽取部门',
+        '归口部门',
         'dept' + i,
         choices.filter(
           ([id]) => !id || !d.groups.some((other) => other !== g && Number(other.dept) === id),
@@ -414,13 +459,13 @@ function renderGroups() {
         g.dept,
       )}
     ${field('抽取人数', 'count' + i, g.count, 'required min="1" max="1000"', 'number')}
-    <div class="availability">${g.dept ? button('可抽 ' + available.length + ' 人', 'pool', 'users', 'link', i) : '请选择有可用专家的部门'}</div>
+    <div class="availability">${g.dept ? button('可抽 ' + available.length + ' 人', 'pool', 'users', 'link', i) : '待选择'}</div>
     ${d.groups.length > 1 ? button('移除', 'remove', 'trash-2', 'bare', i) : ''}</div>`
     })
     .join('')
   $('[data-act="add"]').disabled = d.groups.length >= deps.length
   if (!deps.length)
-    $('#groups').innerHTML += '<p class="notice">尚无可用专家，请先启用部门并添加评审专家。</p>'
+    $('#groups').innerHTML += '<p class="notice">尚无可用专家，请先启用归口部门并添加评审专家。</p>'
   summarize()
 }
 const availablePool = (id) => pool(id).filter((p) => !draft.fixed.some((f) => Number(f.id) === p.id))
@@ -433,7 +478,10 @@ function summarize() {
     ) &&
     assigned() <= 1000
   $('#summary').innerHTML =
-    `评审总人数 <strong>${assigned()}</strong> 人　指定 ${draft.fixed.length} 人　随机 ${assigned() - draft.fixed.length} 人　${ready ? badge('名额已分配') : badge('待核对专家', 'orange')}`
+    `<div class="count-block"><span>实际评审人数</span><div><strong>${assigned()}</strong> 人</div></div>
+ <dl><div><dt>指定专家</dt><dd>${draft.fixed.length} 人</dd></div><div><dt>随机抽取</dt><dd>${assigned() - draft.fixed.length} 人</dd></div>
+ <div><dt>项目预定人数</dt><dd>${draft.planned ? esc(draft.planned) + ' 人' : '未填写'}</dd></div></dl>
+ ${ready ? badge('名额已分配') : badge('待核对名额', 'orange')}`
 }
 function review() {
   const d = draft
@@ -453,15 +501,15 @@ function review() {
     '核对抽取范围',
     `<form id="confirm"><h3>${esc(d.name)} · ${esc(d.code)}</h3>
   ${schedule(d)}<p>实际抽取共 ${assigned()} 人，${names.length ? '指定 ' + esc(names.join('、')) : '全部随机抽取'}</p>
-  ${table(['部门', '可抽人数', '名额', '候选专家'], rows)}
+  ${table(['归口部门', '可抽人数', '名额', '候选专家'], rows)}
   <div class="notice">确认后将锁定名单和名额，项目编号不可重复使用。请核对无误后继续。</div>
   ${actions('确认并锁定')}</form>`,
     true,
   )
 }
-const rules = `<div class="prose"><h3>1　确定抽取范围</h3><p>可指定多名评审专家，系统自动合计人数，其余按部门分配，至少随机抽取 1 人。停用专家、停用部门和已指定专家不参与随机抽取。</p>
+const rules = `<div class="prose"><h3>1　确定抽取范围</h3><p>可指定多名评审专家，系统自动合计人数，其余按归口部门分配，至少随机抽取 1 人。停用专家、停用归口部门和已指定专家不参与随机抽取。</p>
 <h3>2　锁定候选名单</h3><p>按专家库内部编号从小到大固定名单。服务器生成 256 位随机种子，先公布与名单绑定的 SHA-256 承诺值。可在执行前复制留存。</p>
-<h3>3　执行与复核</h3><p>点击执行时，浏览器再生成 256 位随机数。系统合并双方随机输入，使用 HMAC-SHA256 生成随机值，按部门依次等概率抽取，命中后移出候选池。执行后公布双方随机值和每一步的命中位置，可导出凭证离线复算。</p><h3>4　重新抽取</h3><p>发起人或管理员勾选无法参加的专家并填写原因后，从原部门剩余候选人中随机补齐。历次入选者不会再次入选，历史记录全部保留。</p></div>`
+<h3>3　执行与复核</h3><p>点击执行时，浏览器再生成 256 位随机数。系统合并双方随机输入，使用 HMAC-SHA256 生成随机值，按归口部门依次等概率抽取，命中后移出候选池。执行后公布双方随机值和每一步的命中位置，可导出凭证离线复算。</p><h3>4　重新抽取</h3><p>发起人或管理员勾选无法参加的专家、填写原因并上传证明附件后，从原归口部门剩余候选人中随机补齐。历次入选者不会再次入选，历史记录全部保留。</p><h3>5　确认与归档</h3><p>核实全体专家能参加后再生成确认单。生成即封存，不可再补抽。请打印签字后上传扫描件或照片。</p></div>`
 // Only the selected recipient and project fields enter the image renderer.
 function noticeCanvas(s, person) {
   const ctx = document.createElement('canvas').getContext('2d')
@@ -541,9 +589,9 @@ function noticeCanvas(s, person) {
 function notices(r, selected) {
   if (!r.verified) throw Error('抽取结果未通过复核')
   record = r
-  const recipients = r.current.map((p) => [
+  const recipients = r.current.map((p, i) => [
     p.id,
-    p.name + ' · ' + p.department + (p.post ? ' · ' + p.post : ''),
+    [p.name, r.units?.[i] || p.department, p.post].filter(Boolean).join(' · '),
   ])
   modal(
     '评审通知图',
@@ -602,18 +650,109 @@ const poolInfo = (groups) =>
     .join('')
 const randomNonce = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(32)), (v) => v.toString(16).padStart(2, '0')).join('')
-let preview
 function redrawForm(r) {
+  if (r.sealed) return showRecord(r)
   if (!r.verified) return toast('记录校验未通过')
   record = r
   modal(
     '重新抽取',
     `<form id="redraw"><h3>${esc(r.snapshot.name)} · 第 ${r.rounds.length + 1} 次补抽</h3>
- <p>请勾选无法参加的专家。其余专家保留，空缺从原部门随机补齐，历次入选专家均不再入池。</p>
+ <p>请勾选无法参加的专家。其余专家保留，空缺从原归口部门随机补齐，历次入选专家均不再入池。</p>
  ${r.current.map((p) => `<label class="replacement"><input type="checkbox" name="removed" value="${p.id}">${namesOf([p])} · ${p.method}</label>`).join('')}
  ${field('重新抽取原因（必填）', 'reason', '', 'required maxlength="200" placeholder="请说明无法参加评审的原因"')}
+ ${uploadField('补抽证明（必填，如无法参加的聊天截图）')}
  ${actions('核对补抽范围')}</form>`,
   )
+}
+const uploadField = (label) =>
+  `<label class="upload">${label}<input required multiple name="files" type="file" accept="image/jpeg,image/png,image/webp,application/pdf"><small>支持 JPG、PNG、WebP 或 PDF，每批最多 8 份，合计不超过 12 MB。</small></label>`
+async function readFiles(form) {
+  const files = Array.from(form.elements.files.files)
+  if (!files.length || files.length > 8 || files.reduce((n, f) => n + f.size, 0) > 12 * 1024 * 1024)
+    throw Error('请上传 1 至 8 份文件，合计不超过 12 MB')
+  return Promise.all(
+    files.map(
+      (f) =>
+        new Promise((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onload = () => resolve({ name: f.name, data: reader.result.split(',')[1] })
+          reader.onerror = () => reject(Error('无法读取附件，请重新选择'))
+          reader.readAsDataURL(f)
+        }),
+    ),
+  )
+}
+async function getDocument(r, file) {
+  const blob = await api('document', { id: r.id, file: file.id })
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(blob)
+  link.download =
+    file.kind === 'sheet' ? '评审专家随机抽取结果确认单-' + r.snapshot.code + '.pdf' : file.name
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+}
+function documentLinks(r, kind, round) {
+  return (r.documents || [])
+    .filter((f) => f.kind === kind && (round == null || f.round === round))
+    .map(
+      (f) =>
+        `<div class="file-line">${button(esc(f.name), 'document', 'download', 'link', f.id)}<small>${esc(f.actor)}　${date(f.time)}</small></div>`,
+    )
+    .join('')
+}
+function sealForm(r) {
+  if (!r.verified) return toast('复算未通过，无法生成确认单')
+  record = r
+  const s = r.snapshot
+  modal(
+    '生成确认单并封存',
+    `<form id="seal">
+ <div><h3>${esc(s.name)}</h3><p>${esc(s.code)}　·　共 ${r.current.length} 人　·　补抽 ${r.rounds.length} 次</p></div>
+ ${s.procurement ? `<p>采购方式　${esc(s.procurement)}　　监督人员　${esc(s.supervisor)}</p>` : `<p>请补填旧项目的采购方式和监督人员。以下部门取自当前专家库，封存后不再变更。</p><div class="grid">${procurementField('')}${supervisorField('')}</div>`}
+ ${table(
+   ['最终入选专家', '所在单位及部门', '产生方式'],
+   r.current.map((p, i) => [esc(p.name), esc(r.units[i] || '未登记'), origin(r, p)]),
+ )}
+ <div class="seal-alert"><strong>生成后永久封存，无法再补抽</strong><p>请先核实所有专家均可参加。确认后系统将生成 PDF，打印并签字后请上传签字件。</p></div>
+ ${actions('确认封存并下载 PDF')}</form>`,
+    true,
+  )
+}
+function origin(r, p) {
+  return r.rounds.some((x) => x.results.some((v) => v.id === p.id)) ? '随机补抽' : p.method
+}
+function archivePanel(r) {
+  if (!r.verified) return ''
+  const owner = canManage(r)
+  if (!r.sealed && !owner) return ''
+  return `<section class="archive-panel">
+ <div class="step-head"><div><h3>${r.sealed ? (r.signed ? '签字件已归档' : '已封存 · 待上传签字件') : '结果确认与归档'}</h3>
+ <p>${r.sealed ? esc(r.sealed.actor) + ' 于 ' + date(r.sealed.time) + ' 封存，不能再补抽。' : '全体专家确认可以参加后再生成确认单，生成后不能补抽。'}</p></div>
+ ${owner ? `<div class="archive-actions">${r.sealed ? button('下载确认单', 'document', 'download', 'secondary', r.sealed.id) + button(r.signed ? '补充签字件' : '上传签字件', 'sign', '', 'primary') : button('生成确认单', 'sheet', 'file-check-2', 'primary', r.id)}</div>` : ''}</div>
+ ${documentLinks(r, 'signed')}</section>`
+}
+function timeline(r) {
+  if (!r.results) return ''
+  return `<section class="history"><h3>抽取过程</h3>
+ <article><strong>首次抽取</strong><small>${date(r.finished)}　${esc(r.organizer)}</small>
+ ${['指定', '随机']
+   .map((method) => {
+     const rows = r.results.filter((p) => p.method === method)
+     return rows.length ? `<p>${method}　${rows.map((p) => esc(p.name)).join('、')}</p>` : ''
+   })
+   .join('')}</article>
+ ${r.rounds
+   .map(
+     ({ snapshot: x, results, finished, commit, seed, nonce }) => `<article>
+ <strong>第 ${x.round} 次补抽</strong><small>${date(finished)}　${esc(x.actor)}</small>
+ <p>原因　${esc(x.reason)}</p>
+ <p>剔除　${namesOf(x.removed)}</p>
+ <p>补入　${namesOf(results)}</p>
+ ${x.evidence ? (canManage(r) ? documentLinks(r, 'evidence', x.round) : `<p>已留存 ${x.evidence.length} 份附件</p>`) : '<p>历史补抽未附证明</p>'}
+ <details><summary>补抽范围及校验信息</summary>${poolInfo(x.groups)}<p>服务器承诺值</p><code>${commit}</code><p>服务器种子</p><code>${seed}</code><p>浏览器随机数</p><code>${nonce}</code></details>
+ </article>`,
+   )
+   .join('')}</section>`
 }
 function showRecord(r) {
   record = r
@@ -622,50 +761,39 @@ function showRecord(r) {
   const pending = !r.finished
   const results = r.results
     ? table(
-        ['姓名', '部门', '岗位', '岗级', '产生方式', '命中位置', '通知图'],
-        (r.current || r.results).map((p) => [
+        ['专家姓名', '归口部门', '部门', '岗位 / 岗级', '产生方式', '命中位置', '通知图'],
+        (r.current || r.results).map((p, i) => [
           '<strong>' + esc(p.name) + '</strong>',
           esc(p.department),
-          esc(p.post || '—'),
-          esc(p.grade || '—'),
-          badge(p.method, p.method === '指定' ? 'orange' : 'blue'),
+          esc(r.units?.[i] || '—'),
+          esc([p.post, p.grade].filter(Boolean).join(' / ') || '—'),
+          badge(origin(r, p), p.method === '指定' ? 'orange' : 'blue'),
           p.size ? p.index + ' / ' + p.size : '—',
           r.verified ? button('预览', 'notice', '', 'link', p.id) : '—',
         ]),
       )
     : ''
   modal(
-    pending ? '执行随机抽取' : r.reason ? '作废记录' : '抽取结果',
-    `
-    <div class="result-title"><h2>${esc(s.name)}</h2>${badge(status(r), r.reason ? 'gray' : pending ? 'orange' : 'green')}</div>
-    <p>${esc(s.code)}　·　${s.total} 人　·　${esc(s.actor)}　·　${date(s.created)} 发起</p>
-    ${schedule(s)}
-    ${r.reason ? '<p>作废原因　' + esc(r.reason) + '</p>' : ''}
-    ${r.finished ? '<p>' + date(r.finished) + (r.reason ? ' 作废' : ' 完成抽取') + '</p>' : ''}
-    ${r.rounds?.length ? `<h3>当前名单 · 已补抽 ${r.rounds.length} 次</h3>` : ''}
-    ${results}
-    ${
-      r.rounds?.length
-        ? `<h3>补抽记录</h3>${r.rounds
-            .map(
-              ({
-                snapshot: x,
-                results,
-                finished,
-                commit,
-                seed,
-                nonce,
-              }) => `<details><summary>第 ${x.round} 次补抽 · ${date(finished)} · ${esc(x.actor)}</summary>
-    <p>原因　${esc(x.reason)}</p><p>剔除　${namesOf(x.removed)}</p><p>补入　${namesOf(results)}</p>${poolInfo(x.groups)}
-    <p>服务器承诺值</p><code>${commit}</code><p>服务器种子</p><code>${seed}</code><p>浏览器随机数</p><code>${nonce}</code></details>`,
-            )
-            .join('')}
-    <h3>首次抽取</h3><p>${namesOf(r.results)}</p>`
-        : ''
-    }
-    ${r.results ? `<div class="notice">${icon('shield-check')}${r.verified ? '承诺值与抽取结果复算一致' : '校验失败，请联系管理员'}。命中位置为本轮排序中的序号 / 本轮剩余人数。 <a href="/verify.html" download>下载离线复核工具</a></div>` : ''}
-    ${fixed.length ? '<p>指定专家　' + namesOf(fixed) + '</p>' : ''}
-    <details ${pending ? 'open' : ''}><summary>已锁定的候选名单</summary>${poolInfo(s.groups)}${(s.reserves || []).map((g) => `<h4>${esc(g.department)} · 仅供补抽</h4><p>${g.pool.map((p) => esc(personLabel(p))).join('、') || '暂无候选人'}</p>`).join('')}</details>
+    pending ? '执行随机抽取' : r.reason ? '作废记录' : '抽取详情',
+    `<div class="record-view">
+ <div class="project-head"><div class="result-title"><h2>${esc(s.name)}</h2>${badge(status(r), r.reason ? 'gray' : pending ? 'orange' : 'green')}</div>
+ <p>${esc(s.code)}　·　${esc(s.actor)}　·　${date(s.created)} 发起</p></div>
+ ${schedule({ ...s, ...r.confirmation })}
+ ${r.reason ? `<p>${date(r.finished)} 作废　${esc(r.reason)}</p>` : ''}
+ ${archivePanel(r)}
+ ${
+   r.results
+     ? `<div class="step-head list-title"><h3>${r.sealed ? '封存' : '当前'}名单 <span>${s.total} 人</span></h3><div class="archive-actions">
+ ${r.verified && !r.sealed && canManage(r) ? button('重新抽取', 'redraw', 'shuffle', 'secondary', r.id) : ''}
+ ${r.verified ? button('生成通知图', 'notices', 'copy', 'secondary', r.id) : ''}</div></div>
+ ${results}${timeline(r)}
+ <div class="notice">${icon('shield-check')}${r.verified ? '承诺值与抽取结果复算一致' : '校验失败，请联系管理员'}。命中位置为本轮排序中的序号 / 本轮剩余人数。 <a href="/verify.html" download>下载离线复核工具</a></div>`
+     : ''
+ }
+ <details ${pending ? 'open' : ''}><summary>已锁定的候选名单 · 共抽取 ${s.total} 人</summary>
+ ${fixed.length ? '<p>指定专家　' + namesOf(fixed) + '</p>' : ''}${poolInfo(s.groups)}
+ ${(s.reserves || []).map((g) => `<h4>${esc(g.department)} · 仅供补抽</h4><p>${g.pool.map((p) => esc(personLabel(p))).join('、') || '暂无候选人'}</p>`).join('')}</details>
+
     <details ${pending ? 'open' : ''}><summary>抽取校验信息</summary>
     <p>服务器承诺值 <button class="link" data-act="copy">复制</button></p><code>${r.commit}</code>
     ${r.finished ? '<p>服务器种子</p><code>' + r.seed + '</code>' : ''}
@@ -673,7 +801,7 @@ function showRecord(r) {
     ${
       r.results
         ? table(
-            ['部门', '计数器', '随机值', '命中序号', '抽中专家'],
+            ['归口部门', '计数器', '随机值', '命中序号', '抽中专家'],
             r.results
               .filter((p) => p.size)
               .map((p) => [esc(p.department), p.counter, p.word, p.index, esc(p.name)]),
@@ -681,13 +809,13 @@ function showRecord(r) {
         : ''
     }
     </details>
-    ${pending ? '<p>可先复制承诺值留存。执行时浏览器将生成随机数，首次结果永久保留，后续补抽须说明原因。</p>' : ''}
+    ${pending ? '<p>可先复制承诺值留存。执行时浏览器将生成随机数，首次结果永久保留，后续补抽须说明原因并上传证明。</p>' : ''}
     <div class="actions result-actions">${pending && admin ? button('作废', 'void', '', 'danger') : ''}${button('关闭', 'close', '', 'secondary')}
     ${pending ? (r.uid === S.me.id && canDraw ? button('执行抽取', 'finish', 'shuffle') : '') : button('导出凭证', 'export', 'download', 'secondary')}
-    ${r.verified && (admin || r.uid === S.me.id) ? button('重新抽取', 'redraw', '', 'secondary', r.id) : ''}
-    ${r.verified ? button('生成通知图', 'notices', 'copy', 'primary', r.id) : ''}</div>`,
+    </div></div>`,
     true,
   )
+  dialog.classList.add('record-dialog')
 }
 function showTargets(query) {
   $('#targets').innerHTML =
@@ -762,7 +890,7 @@ async function handle(btn) {
     case 'batch':
       return modal(
         '批量导入评审专家',
-        `<form id="batch"><p>从 Excel 复制以下四列，粘贴时不含表头。可在首列附带序号，部门需已建好，岗位和岗级可留空，每次最多 500 人。任一行有误时整批不导入。</p><label>姓名　岗位　岗级　部门<textarea name="rows" rows="9" required placeholder="请在此粘贴表格数据"></textarea></label>${actions('确认导入')}</form>`,
+        `<form id="batch"><p>从 Excel 复制以下五列，粘贴时不含表头。可在首列附带序号，归口部门需已建好，岗位和岗级可留空，末列部门可省略，每次最多 500 人。任一行有误时整批不导入。</p><label>姓名　岗位　岗级　归口部门　部门<textarea name="rows" rows="9" required placeholder="请在此粘贴表格数据"></textarea></label>${actions('确认导入')}</form>`,
         true,
       )
     case 'edit':
@@ -792,9 +920,10 @@ async function handle(btn) {
       return modal(
         '可抽取专家',
         table(
-          ['姓名', '岗位', '岗级'],
+          ['姓名', '部门', '岗位', '岗级'],
           availablePool(draft.groups[id].dept).map((p) => [
             esc(p.name),
+            esc(p.unit || '—'),
             esc(p.post || '—'),
             esc(p.grade || '—'),
           ]),
@@ -813,6 +942,21 @@ async function handle(btn) {
     case 'copy-notice':
     case 'save-notice':
       return shareNotice(act === 'save-notice')
+    case 'sheet': {
+      const r = await api('record', { id })
+      if (r.sealed) return getDocument(r, r.sealed)
+      return sealForm(r)
+    }
+    case 'document':
+      return getDocument(
+        record,
+        record.documents.find((f) => f.id === id),
+      )
+    case 'sign':
+      return modal(
+        '上传签字件',
+        `<form id="signed"><h3>${esc(record.snapshot.name)}</h3><p>请确认组织人员和监督人员均已签字。支持扫描件或多张照片，上传后只可追加，不可删除。</p>${uploadField('签字确认单')}${actions('确认上传归档')}</form>`,
+      )
     case 'redraw':
       return redrawForm(await api('record', { id }))
     case 'record':
@@ -896,20 +1040,54 @@ async function formSubmit(form) {
       await refresh()
       await renderList()
       break
+    case 'seal': {
+      const result = await api('seal', {
+        id: record.id,
+        commit: record.commit,
+        round: record.rounds.length,
+        confirm: true,
+        ...b,
+      })
+      await refresh()
+      await route()
+      showRecord(result)
+      await getDocument(result, result.sealed)
+      return
+    }
+    case 'signed': {
+      const id = record.id,
+        sheet = record.sealed.id
+      const files = await readFiles(form)
+      if (!dialog.open || !form.isConnected) return
+      const result = await api('signed', { id, sheet, files })
+      await refresh()
+      await route()
+      showRecord(result)
+      return toast('签字件已归档')
+    }
     case 'redraw': {
       const removed = new FormData(form).getAll('removed').map(Number)
       if (!removed.length || !b.reason.trim()) return toast('请勾选无法参加的专家并填写原因')
-      const request = { id: record.id, round: record.rounds.length + 1, removed, reason: b.reason }
+      const request = {
+        id: record.id,
+        round: record.rounds.length + 1,
+        removed,
+        reason: b.reason,
+        files: await readFiles(form),
+      }
+      if (!dialog.open || !form.isConnected) return
       const { snapshot: x, commit } = await api('preview-redraw', request)
-      preview = { ...request, commit, created: x.created }
-      return modal(
+      if (!dialog.open || !form.isConnected) return
+      modal(
         '核对补抽范围',
-        `<form id="execute-redraw"><h3>${esc(x.name)} · 第 ${x.round} 次补抽</h3><p>剔除　${namesOf(x.removed)}</p><p>原因　${esc(x.reason)}</p>${poolInfo(x.groups)}<p>服务器承诺值（可在执行前留存）</p><code>${commit}</code>${actions('确认重新抽取')}</form>`,
+        `<form id="execute-redraw"><h3>${esc(x.name)} · 第 ${x.round} 次补抽</h3><p>剔除　${namesOf(x.removed)}</p><p>原因　${esc(x.reason)}</p><p>证明　${request.files.map((f) => esc(f.name)).join('、')}</p>${poolInfo(x.groups)}<p>服务器承诺值（可在执行前留存）</p><code>${commit}</code>${actions('确认重新抽取')}</form>`,
         true,
       )
+      $('#execute-redraw').preview = { ...request, commit, created: x.created }
+      return
     }
     case 'execute-redraw': {
-      const result = await api('redraw', { ...preview, nonce: randomNonce() })
+      const result = await api('redraw', { ...form.preview, nonce: randomNonce() })
       await refresh()
       await route()
       return showRecord(result)
@@ -922,6 +1100,8 @@ async function formSubmit(form) {
         name: draft.name,
         code: draft.code,
         planned: Number(draft.planned),
+        procurement: draft.procurement,
+        supervisor: draft.supervisor,
         reviewAt: draft.reviewAt,
         location: draft.location,
         fixed: draft.fixed.map((f) => Number(f.id)),

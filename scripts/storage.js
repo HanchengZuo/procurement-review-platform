@@ -16,6 +16,7 @@ import { createReadStream, createWriteStream } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
 import { createGzip, createGunzip } from 'node:zlib'
 import { createHash } from 'node:crypto'
+import { verifyDocuments } from './documents.js'
 import { commitment, digest, verify } from '../draw.js'
 
 export const defaults = { port: 8088, daily: true, draw: true, https: false, dailyHour: 2, keepDays: 30 }
@@ -76,6 +77,7 @@ export function inspect(db) {
       .get().n !== 4
   )
     throw Error('缺少历史记录保护规则')
+  const documents = new Map()
   const rounds = new Map()
   let count = 0,
     head = '0'.repeat(64)
@@ -83,6 +85,14 @@ export function inspect(db) {
     const { id, time, actor, ip, action, detail, prev, hash } = row
     if (++count !== id || prev !== head || digest([time, actor, ip, action, detail, prev]) !== hash)
       throw Error('日志链校验失败，序号 ' + id)
+    if (['重新抽取', '生成确认单并封存', '上传签字件'].includes(action)) {
+      const info = JSON.parse(detail)
+      const kind = { 重新抽取: 'evidence', 生成确认单并封存: 'sheet', 上传签字件: 'signed' }[action]
+      for (const file of info.files || []) {
+        if (documents.has(file.id)) throw Error('重复附件编号')
+        documents.set(file.id, { ...file, actor, pid: info.id, kind })
+      }
+    }
     if (action === '重新抽取') {
       const event = JSON.parse(detail)
       if (!rounds.has(event.id)) rounds.set(event.id, [])
@@ -90,6 +100,7 @@ export function inspect(db) {
     }
     head = hash
   }
+  verifyDocuments(db, documents)
   let records = 0
   for (const r of db.prepare('SELECT * FROM records ORDER BY id').iterate()) {
     const snapshot = JSON.parse(r.snapshot)
@@ -127,7 +138,7 @@ export function describe(m) {
   return (
     '账号 ' +
     m.users +
-    '，部门 ' +
+    '，归口部门 ' +
     m.departments +
     '，专家 ' +
     m.people +

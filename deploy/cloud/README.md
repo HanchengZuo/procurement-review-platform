@@ -11,8 +11,11 @@
 ```sh
 cd /root/procurement-review-platform
 git pull --ff-only origin main &&
+PATH=/opt/cgps-node/bin:$PATH npm ci --omit=dev --ignore-scripts &&
 systemctl restart cgps &&
 curl --retry 5 --retry-all-errors --retry-delay 2 -fsS https://cgps.ywddzx.com/ -o /dev/null
 ```
 
 仅在配置有更新时，检查并安装 cgps.service 到 /etc/systemd/system/，执行 systemctl daemon-reload 后再重启。站点配置在 /etc/nginx/sites-available/cgps，变动前保留原文件，先 nginx -t 再重载。证书使用 Certbot webroot /var/www/cgps-acme 和现有的续期计划及 NGINX 重载钩子。
+
+生成 PDF 需要系统字体，生产机使用 fonts-wqy-zenhei。可通过 PRP_PDF_FONT 和 PRP_PDF_FACE 配置其他字体及字集。附件以 JSON 编码上传，本站 NGINX 请求上限 17 MB，应用限制文件原始总大小为 12 MB。生产代码和依赖目录须对 cgps 服务只读可访问。

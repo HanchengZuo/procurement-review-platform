@@ -67,7 +67,14 @@ try {
     'rows',
     ['赵一', '田二', '钱三', '刘四', '王五', '陈六', '张七', '吴八']
       .map((name, i) =>
-        [i + 1, name, '经理', '二级正职', i % 2 ? '采购管理部' : '财务管理部'].join('\t'),
+        [
+          i + 1,
+          name,
+          '经理',
+          '二级正职',
+          i % 2 ? '采购管理部' : '财务管理部',
+          i % 2 ? '示例公司上海销售分公司第一业务管理中心综合办公室' : '示例公司财务部',
+        ].join('\t'),
       )
       .join('\n'),
   )
@@ -76,6 +83,8 @@ try {
   await click('a[href="#draw"]')
   await fill('name', '信息系统建设项目')
   await fill('code', 'IT-01')
+  await fill('procurement', '询比采购')
+  await fill('supervisor', '李监督')
   await fill('planned', '8')
   await fill('reviewAt', '2027-01-08T09:30')
   await fill('location', '总部三楼第一会议室')
@@ -130,6 +139,13 @@ try {
   await click('input[value="1"][name=removed]')
   await click('input[value="2"][name=removed]')
   await fill('reason', '专家出差')
+  assert.ok(await page.locator('#redraw [name=files]').evaluate((f) => f.required))
+  const evidence = await page.screenshot()
+  await page.setInputFiles('#redraw [name=files]', {
+    name: '聊天截图.png',
+    mimeType: 'image/png',
+    buffer: evidence,
+  })
   await click('#redraw [type=submit]')
   await click('#execute-redraw [type=submit]')
   await page.waitForSelector('dialog [data-act=notice]')
@@ -187,12 +203,27 @@ try {
   await download('dialog [data-act=copy-notice]', 'fallback.png')
   assert.deepEqual(readFileSync(dir + '/fallback.png'), readFileSync(dir + '/image.png'))
   await act('close')
+  await click('main [data-act=sheet]')
+  assert.match(await page.locator('#seal').innerText(), /李监督/)
+  await download('#seal [type=submit]', 'sheet.pdf')
+  assert.equal(readFileSync(dir + '/sheet.pdf').toString('ascii', 0, 5), '%PDF-')
+  assert.equal(await page.locator('[data-act=redraw]').count(), 0)
+  await download('dialog .history [data-act=document]', 'evidence.png')
+  assert.deepEqual(readFileSync(dir + '/evidence.png'), evidence)
+  await click('dialog [data-act=sign]')
+  await page.setInputFiles('#signed [name=files]', dir + '/image.png')
+  await click('#signed [type=submit]')
+  await page.waitForSelector('.archive-panel .file-line')
+  await download('.archive-panel .file-line [data-act=document]', 'scan.png')
+  assert.deepEqual(readFileSync(dir + '/scan.png'), readFileSync(dir + '/image.png'))
   await page.setViewportSize({ width: 390, height: 844 })
+  assert.ok(await page.locator('dialog').evaluate((el) => el.scrollWidth <= el.clientWidth))
+  await act('close')
   await act('menu')
   await click('a[href="#logs"]')
   await page.waitForSelector('[data-act=chain]')
   await page.waitForSelector('#list tbody tr')
-  assert.equal(await page.locator('#list tbody tr').count(), 3)
+  assert.equal(await page.locator('#list tbody tr').count(), 5)
   assert.match(await page.locator('#list').innerText(), /执行随机抽取/)
   await act('chain')
   await page.waitForSelector('dialog h3')

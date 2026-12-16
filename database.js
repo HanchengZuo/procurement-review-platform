@@ -25,7 +25,7 @@ export function transaction(fn) {
 }
 const peopleSchema = `CREATE TABLE IF NOT EXISTS people(
  id INTEGER PRIMARY KEY,name TEXT NOT NULL,
- dept INTEGER NOT NULL REFERENCES departments(id),post TEXT NOT NULL,grade TEXT NOT NULL DEFAULT '',active INTEGER DEFAULT 1);
+ dept INTEGER NOT NULL REFERENCES departments(id),post TEXT NOT NULL,grade TEXT NOT NULL DEFAULT '',unit TEXT NOT NULL DEFAULT '',active INTEGER DEFAULT 1);
 `
 db.exec(`
 PRAGMA journal_mode=WAL;
@@ -46,6 +46,22 @@ CREATE TABLE IF NOT EXISTS records(
  nonce TEXT,results TEXT,finished INTEGER,reason TEXT);
 CREATE TABLE IF NOT EXISTS logs(
  id INTEGER PRIMARY KEY,time INTEGER,actor TEXT,ip TEXT,action TEXT,detail TEXT,prev TEXT,hash TEXT);
+CREATE TABLE IF NOT EXISTS documents(
+ id INTEGER PRIMARY KEY,pid INTEGER NOT NULL REFERENCES records(id),
+ kind TEXT NOT NULL CHECK(kind IN ('evidence','sheet','signed')), round INTEGER NOT NULL,
+ actor TEXT NOT NULL,time INTEGER NOT NULL,name TEXT NOT NULL,mime TEXT NOT NULL,
+ sha TEXT NOT NULL,content BLOB NOT NULL);
+CREATE INDEX IF NOT EXISTS docs_by_record ON documents(pid,kind);
+CREATE UNIQUE INDEX IF NOT EXISTS one_sheet ON documents(pid) WHERE kind='sheet';
+CREATE TRIGGER IF NOT EXISTS no_change_doc BEFORE UPDATE ON documents BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER IF NOT EXISTS no_delete_doc BEFORE DELETE ON documents BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER IF NOT EXISTS sealed_draw BEFORE INSERT ON logs
+WHEN NEW.action='重新抽取' AND EXISTS(SELECT 1 FROM documents WHERE pid=json_extract(NEW.detail,'$.id') AND kind='sheet')
+ BEGIN SELECT RAISE(ABORT,'sealed'); END;
+CREATE TRIGGER IF NOT EXISTS signed_after_sheet BEFORE INSERT ON documents
+WHEN NEW.kind='signed' AND NOT EXISTS(SELECT 1 FROM documents WHERE pid=NEW.pid AND kind='sheet')
+ BEGIN SELECT RAISE(ABORT,'not sealed'); END;
+CREATE INDEX IF NOT EXISTS record_actions ON logs(action,json_extract(detail,'$.id'));
 UPDATE users SET role='user' WHERE role IN ('operator','auditor');
 CREATE INDEX IF NOT EXISTS redraw_project ON logs(json_extract(detail,'$.id')) WHERE action='重新抽取';
 CREATE TRIGGER IF NOT EXISTS no_delete_log BEFORE DELETE ON logs BEGIN SELECT RAISE(ABORT,'immutable'); END;
@@ -64,6 +80,8 @@ if (all('PRAGMA table_info(people)').some((c) => c.name === 'code')) {
  DROP TABLE old_people;`)
   })
 }
+if (!all('PRAGMA table_info(people)').some((c) => c.name === 'unit'))
+  db.exec("ALTER TABLE people ADD COLUMN unit TEXT NOT NULL DEFAULT ''")
 if (!all('PRAGMA table_info(sessions)').some((c) => c.name === 'acting')) {
   db.exec('ALTER TABLE sessions ADD COLUMN acting INTEGER REFERENCES users(id)')
 }
@@ -182,6 +200,24 @@ export function report(r) {
     ).map((row) => JSON.parse(row.detail))
     data.current = replay(data)
     data.verified = !!data.current
+    data.organizer =
+      one(
+        "SELECT actor FROM logs WHERE action='执行随机抽取' AND json_extract(detail,'$.id')=? ORDER BY id LIMIT 1",
+        r.id,
+      )?.actor || data.snapshot.actor
+    data.documents = all(
+      'SELECT id,kind,round,actor,time,name,mime,sha FROM documents WHERE pid=? ORDER BY id',
+      r.id,
+    )
+    data.sealed = data.documents.find((f) => f.kind === 'sheet') || null
+    data.signed = data.documents.some((f) => f.kind === 'signed')
+    if (data.sealed)
+      data.confirmation = JSON.parse(
+        one(
+          "SELECT detail FROM logs WHERE action='生成确认单并封存' AND json_extract(detail,'$.id')=?",
+          r.id,
+        ).detail,
+      ).form
   }
   return data
 }

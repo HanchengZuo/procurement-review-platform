@@ -241,7 +241,7 @@
             } else {
               ensure(
                 [s.fixed].flat().some((p) => p?.dept === g.dept && p.department === g.department),
-                '部门异常',
+                '归口部门异常',
               )
               pools.set(g.dept, g)
             }
@@ -283,6 +283,7 @@
                 '评审地点　' + s.location,
               ]
             : []),
+          ...(s.procurement ? ['采购方式　' + s.procurement + '　监督人员　' + s.supervisor] : []),
           s.actor + '　共 ' + s.total + ' 人',
           '',
           ...lines,

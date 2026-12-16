@@ -1,3 +1,5 @@
+import { uploads } from './scripts/documents.js'
+import { makeSheet } from './scripts/sheet.js'
 import http from 'node:http'
 import { isIP } from 'node:net'
 import https from 'node:https'
@@ -165,6 +167,8 @@ function state(ctx) {
   data.revision = digest([data.departments, data.people])
   data.records = all(`SELECT id,uid,code,created,finished,reason,
     json_extract(snapshot,'$.name') name,json_extract(snapshot,'$.actor') actor,
+    EXISTS(SELECT 1 FROM documents WHERE pid=records.id AND kind='sheet') sealed,
+    EXISTS(SELECT 1 FROM documents WHERE pid=records.id AND kind='signed') signed,
     json_extract(snapshot,'$.total') total,(SELECT count(*) FROM logs WHERE action='重新抽取' AND json_extract(detail,'$.id')=records.id) rounds
     FROM records ORDER BY id DESC`)
   if (ctx.admin && scheduler) data.backup = scheduler.status()
@@ -182,20 +186,22 @@ function save(ctx, b, pw) {
   if (b.id && !before) fail('记录不存在')
   const v = { name: str(b.name, 40), active: b.active === false ? 0 : 1 }
   if (table === 'people') {
+    v.unit = str(b.unit ?? before?.unit ?? '', 120, 0)
     v.grade = str(b.grade || '', 40, 0)
     v.post = str(b.post || '', 40, 0)
     v.dept = byId('departments', b.dept).id
     if (
       one(
-        'SELECT id FROM people WHERE name=? AND dept=? AND post=? AND grade=? AND id!=?',
+        'SELECT id FROM people WHERE name=? AND dept=? AND post=? AND grade=? AND unit=? AND id!=?',
         v.name,
         v.dept,
         v.post,
         v.grade,
+        v.unit,
         b.id || 0,
       )
     )
-      fail('该部门已有相同姓名、岗位和岗级的专家')
+      fail('该归口部门已有相同部门、姓名、岗位和岗级的专家')
   }
   if (table === 'users') {
     if (before?.username === 'root' || b.id === ctx.user.id) fail('不能编辑 root 或当前登录账号')
@@ -252,13 +258,13 @@ function lockDraw(ctx, b) {
   const fixed = ids.map(
     (id) =>
       one(
-        `SELECT p.id,p.name,p.post,p.grade,d.name department,p.dept FROM people p
+        `SELECT p.id,p.name,p.post,p.grade,p.unit,d.name department,p.dept FROM people p
     JOIN departments d ON p.dept=d.id WHERE p.active AND d.active AND p.id=?`,
         id,
       ) || fail('指定专家不可用'),
   )
   const candidates = (dept) =>
-    all('SELECT id,name,post,grade FROM people WHERE dept=? AND active ORDER BY id', dept).filter(
+    all('SELECT id,name,post,grade,unit FROM people WHERE dept=? AND active ORDER BY id', dept).filter(
       (p) => !excluded.has(p.id),
     )
   let total = fixed.length
@@ -266,7 +272,7 @@ function lockDraw(ctx, b) {
   const groups = b.groups.map(({ dept, count }) => {
     const d = byId('departments', dept)
     if (!d.active || seen.has(dept) || !Number.isInteger(count) || count < 1)
-      fail('请检查部门及抽取名额，同一部门请合并填写')
+      fail('请检查归口部门及抽取名额，同一归口部门请合并填写')
     seen.add(dept)
     const pool = candidates(dept)
     if (pool.length < count) fail(d.name + '可抽人数不足')
@@ -285,6 +291,8 @@ function lockDraw(ctx, b) {
     version: 'PRP-1',
     code,
     name,
+    procurement: str(b.procurement, 60),
+    supervisor: str(b.supervisor, 40),
     planned,
     reviewAt,
     location,
@@ -298,13 +306,119 @@ function lockDraw(ctx, b) {
   const id = lock(ctx, snapshot)
   return report(byId('records', id))
 }
+function archive(ctx, pid, kind, round, files, time = Date.now()) {
+  return files.map(({ content, ...file }) => {
+    const { lastInsertRowid: id } = run(
+      'INSERT INTO documents(pid,kind,round,actor,time,name,mime,sha,content) VALUES(?,?,?,?,?,?,?,?,?)',
+      pid,
+      kind,
+      round,
+      ctx.actor,
+      time,
+      file.name,
+      file.mime,
+      file.sha,
+      content,
+    )
+    return { id, round, time, ...file }
+  })
+}
+function details(ctx, row) {
+  const r = report(row)
+  r.uid = row.uid
+  if (r.current) {
+    r.units =
+      r.confirmation?.units ||
+      r.current.map(
+        (p) => p.unit ?? one('SELECT unit FROM people WHERE id=? AND name=?', p.id, p.name)?.unit ?? '',
+      )
+    // Attachment names may identify private conversations. Keep them in the managed file list only.
+    for (const round of r.rounds) delete round.files
+    if (!ctx.admin && ctx.user.id !== row.uid) r.documents = []
+  }
+  return r
+}
+function managed(ctx, id) {
+  const row = byId('records', id)
+  check(ctx.admin || ctx.user.id === row.uid)
+  return row
+}
+function openRecord(ctx, b) {
+  const row = managed(ctx, b.id)
+  if (!row.results) fail('仅已完成的抽取可以操作', 409)
+  if (one("SELECT id FROM documents WHERE pid=? AND kind='sheet'", row.id))
+    fail('项目已封存，不能补抽或重复生成确认单', 409)
+  const r = details(ctx, row)
+  if (!r.verified) fail('复算失败，操作已停止', 409)
+  return r
+}
+async function seal(ctx, b) {
+  const r = openRecord(ctx, b)
+  if (b.confirm !== true || b.round !== r.rounds.length || b.commit !== r.commit)
+    fail('请重新核对最终名单并确认封存', 409)
+  const last = r.rounds.at(-1)
+  const form = {
+    procurement: r.snapshot.procurement || str(b.procurement, 60),
+    supervisor: r.snapshot.supervisor || str(b.supervisor, 40),
+    organizer: last?.snapshot.actor || r.organizer,
+    finished: last?.finished || r.finished,
+    units: r.units,
+    time: Date.now(),
+  }
+  const content = await makeSheet(r, form)
+  return transaction(() => {
+    authenticate(ctx)
+    check(!ctx.user.mustChange || ctx.acting)
+    const latest = openRecord(ctx, b)
+    if (
+      latest.rounds.length !== b.round ||
+      latest.commit !== b.commit ||
+      digest(latest.units) !== digest(r.units)
+    )
+      fail('名单已更新，请重新核对', 409)
+    const files = archive(
+      ctx,
+      r.id,
+      'sheet',
+      b.round,
+      [{ name: '评审专家随机抽取结果确认单.pdf', mime: 'application/pdf', sha: hash(content), content }],
+      form.time,
+    )
+    audit(ctx, '生成确认单并封存', { id: r.id, form, files, final: digest(r.current) })
+    if (scheduler) setImmediate(() => scheduler.queue())
+    return details(ctx, byId('records', r.id))
+  })
+}
+function signed(ctx, b) {
+  const row = managed(ctx, b.id)
+  const sheet = one("SELECT id,round FROM documents WHERE pid=? AND kind='sheet'", row.id)
+  if (!sheet || sheet.id !== b.sheet) fail('请先生成确认单并核对封存版本', 409)
+  const docs = uploads(b.files, fail)
+  const existing = new Set(all('SELECT sha FROM documents WHERE pid=?', row.id).map((x) => x.sha))
+  for (const f of docs) {
+    if (existing.has(f.sha)) fail('签字件不能与空白确认单或已上传文件相同')
+    existing.add(f.sha)
+  }
+  const files = archive(ctx, row.id, 'signed', sheet.round, docs)
+  audit(ctx, '上传签字件', { id: row.id, sheet: sheet.id, files })
+  if (scheduler) setImmediate(() => scheduler.queue())
+  return details(ctx, row)
+}
+function download(ctx, b) {
+  managed(ctx, b.id)
+  if (!Number.isSafeInteger(b.file)) fail('无效文件')
+  const f = one('SELECT * FROM documents WHERE pid=? AND id=?', b.id, b.file)
+  if (!f || hash(f.content) !== f.sha) fail('未找到文件或校验失败', 404)
+  ctx.res.setHeader('Content-Type', f.mime)
+  ctx.res.setHeader('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(f.name))
+  ctx.res.end(f.content)
+}
+
 const redrawKey = secret()
 function supplement(ctx, b, execute) {
-  const row = byId('records', b.id)
-  check(ctx.admin || ctx.user.id === row.uid)
-  if (!row.results) fail('仅已完成的抽取可以补抽', 409)
-  const r = report(row)
-  if (!r.verified || b.round !== r.rounds.length + 1) fail('记录已变化或校验失败，请重新打开', 409)
+  const r = openRecord(ctx, b)
+  if (b.round !== r.rounds.length + 1) fail('记录已变化，请重新打开', 409)
+  const docs = uploads(b.files, fail)
   const reason = str(b.reason, 200)
   const ids = new Set(Array.isArray(b.removed) ? b.removed : [])
   const removed = r.current.filter((p) => ids.has(p.id))
@@ -319,7 +433,7 @@ function supplement(ctx, b, execute) {
     const original = pools.find((g) => g.department === department)
     const dept = original?.dept ?? fixedList(s).find((p) => p.department === department)?.dept
     const active = all(
-      'SELECT p.id,p.name,p.post,p.grade FROM people p JOIN departments d ON d.id=p.dept WHERE p.dept=? AND d.active AND p.active ORDER BY p.id',
+      'SELECT p.id,p.name,p.post,p.grade,p.unit FROM people p JOIN departments d ON d.id=p.dept WHERE p.dept=? AND d.active AND p.active ORDER BY p.id',
       dept,
     )
     const eligible = new Set(active.map((p) => p.id))
@@ -343,6 +457,7 @@ function supplement(ctx, b, execute) {
     previous: r.rounds.at(-1)?.commit ?? r.commit,
     reason,
     removed,
+    evidence: docs.map((f) => f.sha),
     groups,
   }
   // Rebuild the preview from trusted data inside the write transaction.
@@ -353,11 +468,21 @@ function supplement(ctx, b, execute) {
   const nonce = b.nonce
   if (typeof nonce !== 'string' || !/^[a-f0-9]{64}$/.test(nonce)) fail('随机值无效')
   const results = draw(snapshot, seed, nonce)
-  audit(ctx, '重新抽取', { id: row.id, snapshot, seed, nonce, results, commit, finished: Date.now() })
-  const updated = report(row)
+  const files = archive(ctx, r.id, 'evidence', b.round, docs)
+  audit(ctx, '重新抽取', {
+    id: r.id,
+    snapshot,
+    seed,
+    nonce,
+    results,
+    commit,
+    finished: Date.now(),
+    files,
+  })
+  const updated = details(ctx, byId('records', r.id))
   if (!updated.verified) fail('补抽校验未通过，名单保持不变', 409)
   if (scheduler) setImmediate(() => scheduler.queue())
-  return { ...updated, uid: row.uid }
+  return updated
 }
 async function api(ctx, path, b) {
   if (path === 'login') return login(ctx, b)
@@ -406,6 +531,9 @@ async function api(ctx, path, b) {
     return {}
   }
   check(!u.mustChange || ctx.acting)
+  if (path === 'seal') return seal(ctx, b)
+  if (path === 'signed') return transaction(() => signed(ctx, b))
+  if (path === 'document') return download(ctx, b)
   if (path === 'save') {
     check(ctx.admin)
     const pw = b.table === 'users' && b.password ? await encode(validPassword(b.password)) : null
@@ -417,12 +545,13 @@ async function api(ctx, path, b) {
     if (!Array.isArray(b.rows) || !b.rows.length || b.rows.length > 500) fail('请每次导入 1 至 500 人')
     return transaction(() => {
       const ids = b.rows.map((row, i) => {
-        if (!Array.isArray(row) || ![4, 5].includes(row.length)) fail('第 ' + (i + 1) + ' 行列数有误')
-        if (row.length === 5 && !/^\d+$/.test(String(row[0]).trim())) fail('首列应为序号')
-        const [name, post, grade, department] = row.slice(-4)
+        if (!Array.isArray(row)) fail('行格式错误')
+        const values = row.length >= 5 && /^\d+$/.test(String(row[0]).trim()) ? row.slice(1) : row
+        if (![4, 5].includes(values.length)) fail('第 ' + (i + 1) + ' 行列数有误')
+        const [name, post, grade, department, unit = ''] = values
         const d = one('SELECT id FROM departments WHERE name=?', str(department, 40))
-        if (!d) fail('第 ' + (i + 1) + ' 行部门不存在，请先新增对应部门')
-        return save(ctx, { table: 'people', grade, name, dept: d.id, post }).id
+        if (!d) fail('第 ' + (i + 1) + ' 行归口部门不存在，请先新增对应归口部门')
+        return save(ctx, { table: 'people', unit, grade, name, dept: d.id, post }).id
       })
       return { count: ids.length }
     })
@@ -455,7 +584,7 @@ async function api(ctx, path, b) {
           audit(ctx, '作废待抽取项目', { id: r.id, code: r.code, reason, seed: r.seed })
         }
       }
-      return { ...report(byId('records', b.id)), uid: r.uid }
+      return details(ctx, byId('records', b.id))
     })
   if (path === 'logs' || path === 'chain') {
     check(ctx.canDraw)
@@ -465,7 +594,7 @@ async function api(ctx, path, b) {
     }
     const query = '%' + str(b.q || '', 64, 0) + '%'
     const where = ` FROM logs l LEFT JOIN records r ON r.id=json_extract(l.detail,'$.id')
-      WHERE l.id<=? AND l.action IN ('锁定抽取范围','执行随机抽取','重新抽取','作废待抽取项目')
+      WHERE l.id<=? AND l.action IN ('锁定抽取范围','执行随机抽取','重新抽取','生成确认单并封存','上传签字件','作废待抽取项目')
       AND (l.actor LIKE ? OR l.action LIKE ? OR r.code LIKE ? OR r.snapshot LIKE ? OR r.results LIKE ?
       OR json_extract(l.detail,'$.snapshot.reason') LIKE ? OR json_extract(l.detail,'$.results') LIKE ?)`
     const until = Number.isSafeInteger(b.until) ? b.until : one('SELECT max(id) n FROM logs').n
@@ -528,11 +657,18 @@ const handler = async (req, res) => {
     check(req.headers['content-type'] === 'application/json' && req.headers['x-prp'] === '1')
     if (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host)
       fail('来源无效', 403)
+    const upload = ['/api/redraw', '/api/preview-redraw', '/api/signed'].includes(path)
+    if (upload) {
+      const u = authenticate(ctx)
+      check(!u.mustChange || ctx.acting)
+    }
+    const limit = upload ? 17 * 1024 * 1024 : 512 * 1024
+    if (Number(req.headers['content-length']) > limit) fail('请求过大', 413)
     let body = ''
     req.setEncoding('utf8')
     for await (const chunk of req) {
       body += chunk
-      if (body.length > 100000) fail('请求过大')
+      if (body.length > limit) fail('请求过大')
     }
     let b
     try {
@@ -542,11 +678,12 @@ const handler = async (req, res) => {
     }
     if (!b || typeof b !== 'object') fail('无效请求')
     const out = await api(ctx, path.slice(5), b)
+    if (res.writableEnded) return
     res.setHeader('Content-Type', 'application/json; charset=utf-8')
     res.end(JSON.stringify(out))
   } catch (e) {
     if (e.message.includes('UNIQUE constraint'))
-      e = { status: 409, message: '编号、账号或部门名称已存在' }
+      e = { status: 409, message: '编号、账号或归口部门名称已存在' }
     if (!e.status) console.error(e)
     const status = e.status || 500
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })

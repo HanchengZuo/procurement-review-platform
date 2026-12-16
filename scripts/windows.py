@@ -38,10 +38,17 @@ with ZipFile(output, 'w', ZIP_DEFLATED, compresslevel=6) as out:
             out.writestr(prefix+'runtime/'+name,runtime.read(f'node-{node}-win-x64/{name}'))
     for path in ('package.json','server.js','database.js','draw.js',
                  'scripts/portable.js','scripts/storage.js','scripts/automatic.js',
-                 'scripts/verify.js','scripts/backup.js',
+                 'scripts/verify.js','scripts/backup.js','scripts/documents.js','scripts/sheet.js',
                  'public/verify.html','public/index.html','public/style.css','public/app.js',
                  'public/icons.svg','public/art.svg','public/logo.svg','public/LUCIDE-LICENSE.txt'):
         out.write(base/path,prefix+'app/'+path)
+    # Package only the locked production dependencies, including PDFKit's font data.
+    for module,info in json.loads((base/'package-lock.json').read_text())['packages'].items():
+        if not module or info.get('dev'): continue
+        if not (base/module/'package.json').exists(): raise RuntimeError('请先执行 npm ci')
+        for path in (base/module).rglob('*'):
+            if path.is_file() and 'node_modules' not in path.relative_to(base/module).parts:
+                out.write(path,'app/'+path.relative_to(base).as_posix())
     out.write(desktop/'app.ico','app.ico')
     out.write(Path(go_output('env','GOROOT'))/'LICENSE','licenses/go.txt')
     modules=go_output('list','-m','-f','{{if not .Main}}{{.Dir}}{{end}}','all').splitlines()

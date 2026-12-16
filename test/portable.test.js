@@ -105,6 +105,8 @@ test('便携版停机迁移、备份、恢复、升级和防回退', async (t) =
   const revision = (await api('state')).revision
   const config = {
     planned: 9,
+    procurement: '询比采购',
+    supervisor: '监督甲',
     reviewAt: '2027-01-08T09:30',
     location: '第一会议室',
     revision,
@@ -112,10 +114,22 @@ test('便携版停机迁移、备份、恢复、升级和防回退', async (t) =
     total: 1,
     groups: [{ dept: 1, count: 1 }],
   }
-  const { id } = await api('lock', { ...config, code: 'A' })
+  const { id, commit } = await api('lock', { ...config, code: 'A' })
   const { results } = await api('finish', { id, nonce: secret() })
   await api('lock', { ...config, code: 'B' })
   await waitFor(() => items(mirror, 'draw').length === 1)
+  const sealed = await api('seal', { id, commit, round: 0, confirm: true })
+  const signed = await api('signed', {
+    id,
+    sheet: sealed.sealed.id,
+    files: [
+      {
+        name: '签字.png',
+        data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      },
+    ],
+  })
+  await waitFor(() => items(mirror, 'draw').length >= 2)
   cli(original, 'backup')
   const manual = join(backups, items(backups, 'manual')[0])
   assert.ok(existsSync(manual))
@@ -132,6 +146,7 @@ test('便携版停机迁移、备份、恢复、升级和防回退', async (t) =
   assert.deepEqual(await api('state'), {})
   await api('login', { username: 'root', password })
   assert.deepEqual((await api('record', { id })).results, results)
+  assert.deepEqual((await api('record', { id })).documents, signed.documents)
   assert.ok((await api('chain')).ok)
   assert.equal((await api('state')).people.length, 2)
   assert.equal(summary(moved).records, 2)
@@ -148,6 +163,7 @@ test('便携版停机迁移、备份、恢复、升级和防回退', async (t) =
   assert.deepEqual(await api('state'), {})
   await api('login', { username: 'root', password })
   assert.equal((await api('record', { id: 2 })).finished, null)
+  assert.deepEqual((await api('record', { id })).documents, signed.documents)
   cli(upgraded, 'stop')
   assert.ok(existsSync(join(upgraded, 'data', 'initialized')))
   // The embedded app is served out of a cache, with a separate permanent working directory.
