@@ -29,7 +29,7 @@ export function automatic(root, db) {
     const record =
       db
         .prepare(
-          "SELECT max(id) id FROM logs WHERE action IN ('执行随机抽取','重新抽取','生成确认单并封存','上传签字件')",
+          "SELECT max(id) id FROM logs WHERE action IN ('执行随机抽取','重新抽取','生成确认单并封存','上传签字件','删除抽取记录','恢复抽取记录')",
         )
         .get().id || 0
     const daily = due(Date.now(), cfg.dailyHour)

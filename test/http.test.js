@@ -273,6 +273,51 @@ test('从空库验证授权、名单锁定、抽取复算和审计', async (t) =
     await other('signed', archive, 403)
     assert.ok((await aud('signed', archive)).signed)
     await aud('signed', archive, 400)
+    const row = (await admin('state')).records.find((r) => r.id === id)
+    const deletion = { id, code: row.code, version: row.version, reason: '重复立项' }
+    await aud('delete-record', deletion, 403)
+    await admin('save', {
+      table: 'users',
+      username: 'manager',
+      name: '管理员乙',
+      role: 'admin',
+      password: pwd,
+    })
+    const manager = client()
+    await manager('login', { username: 'manager', password: pwd })
+    await manager('password', { old: pwd, password: next })
+    await manager('delete-record', deletion, 403)
+    await admin('switch', { id: 3 })
+    assert.equal((await admin('state')).deletedRecords, undefined)
+    await admin('delete-record', { ...deletion, view: 3 }, 403)
+    await admin('switch', { view: 3, id: 1 })
+    await admin('delete-record', { ...deletion, reason: ' ' }, 400)
+    await admin('delete-record', { ...deletion, version: row.version - 1 }, 409)
+    await admin('delete-record', deletion)
+    const hidden = await aud('state')
+    assert.equal(hidden.deletedRecords, undefined)
+    assert.ok(!hidden.records.some((r) => r.id === id))
+    for (const path of [
+      'record',
+      'export',
+      'preview-redraw',
+      'seal',
+      'signed',
+      'finish',
+      'void',
+      'document',
+    ])
+      await admin(path, { id, file: sealed.sealed.id }, 404)
+    await aud('lock', input, 409)
+    const removed = (await admin('state')).deletedRecords.find((r) => r.id === id)
+    assert.equal(removed.deletionReason, deletion.reason)
+    const restore = { id, code: row.code, version: removed.version }
+    await manager('restore-record', restore, 403)
+    await admin('restore-record', restore)
+    await admin('delete-record', deletion, 409)
+    assert.deepEqual(await aud('document', { id, file: sealed.sealed.id }), pdf)
+    assert.ok((await aud('record', { id })).signed)
+    await admin('preview-redraw', req, 409)
     const check = new DatabaseSync(dir + '/platform.sqlite')
     assert.equal(inspect(check).records, 3)
     assert.throws(() => check.exec('DELETE FROM documents'), /immutable/)

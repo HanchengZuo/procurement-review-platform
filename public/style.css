@@ -1678,3 +1678,77 @@ td:is([data-label='部门'], [data-label='归口部门'], [data-label='岗位'],
     margin: 0;
   }
 }
+.record-links,
+.paste-row,
+.attachments > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.record-links {
+  min-width: 188px;
+  max-width: 254px;
+}
+.record-links .link + .link {
+  margin-left: 0;
+}
+.record-links .remove-record {
+  color: #b63336;
+}
+.primary.remove-submit,
+.primary.remove-submit:hover {
+  background: #b62d33;
+}
+.upload {
+  gap: 8px;
+}
+.paste-row {
+  gap: 6px 12px;
+}
+.paste-row small {
+  color: var(--muted);
+}
+.attachments:empty {
+  display: none;
+}
+.attachments > div {
+  border-top: 1px solid var(--line);
+  padding: 8px 0;
+  gap: 10px;
+  flex-wrap: nowrap;
+}
+.attachments span {
+  flex: 1;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.attachments canvas {
+  width: 50px;
+  height: 38px;
+  background: #f5f7fb;
+  border-radius: 4px;
+}
+@media (max-width: 760px) {
+  .record-links {
+    justify-content: flex-end;
+    min-width: 0;
+  }
+}
+.delete-reason {
+  white-space: normal;
+  max-width: 20em;
+  overflow-wrap: anywhere;
+}
+dialog:has(.upload) {
+  width: min(540px, 94vw);
+}
+#redraw .actions,
+#signed .actions {
+  position: sticky;
+  bottom: 0;
+  background: white;
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+  margin: 0 0 -14px;
+}

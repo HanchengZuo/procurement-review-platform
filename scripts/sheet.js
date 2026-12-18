@@ -174,7 +174,7 @@ export async function makeSheet(record, form) {
       p.name,
       form.units[i] || '未登记',
       replacements.has(p.id) ? '随机补抽' : p.method,
-      '是　／　否',
+      '是',
     ]
     const h = Math.max(34, ...values.map((v, j) => wrap(v, widths[j] - 15, 11).length * 11 * 1.44 + 12))
     if (y + h + (i ? 0 : 33) > bottom) {
@@ -205,7 +205,7 @@ export async function makeSheet(record, form) {
   const { count } = doc.bufferedPageRange()
   for (let i = 0; i < count; i++) {
     doc.switchToPage(i)
-    text('记录编号 ' + record.id + '    封存时间 ' + date(form.time), left, 803, 9)
+    text('系统记录编号 ' + record.id + '    封存时间 ' + date(form.time), left, 803, 9)
     const label = '第 ' + (i + 1) + ' 页 / 共 ' + count + ' 页'
     text(label, left + width - doc.widthOfString(label), 803, 9)
   }

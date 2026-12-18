@@ -83,6 +83,8 @@ function modal(title, content, wide = false) {
   close()
   dialog.className = wide ? 'wide' : ''
   dialog.innerHTML = `<div class="modal-head"><h2>${title}</h2><button class="bare" aria-label="关闭" data-act="close">${icon('x', 21)}</button></div><div class="modal-body">${content}</div>`
+  const input = dialog.querySelector('input[type=file][name=files]')
+  if (input) enableAttachments(input)
   dialog.showModal()
   dialog.scrollTop = 0
 }
@@ -177,30 +179,53 @@ async function route() {
   window.scrollTo(0, 0)
 }
 const title = (name, extra = '') => `<div class="heading"><h1>${name}</h1>${extra}</div>`
+function recordActions(r) {
+  if (r.deleted) return button('恢复记录', 'restore-record', '', 'link', r.id)
+  const links = [
+    button(r.uid === S.me.id && !r.finished ? '继续抽取' : '查看详情', 'record', '', 'link', r.id),
+  ]
+  if (r.finished && !r.reason) {
+    if (canManage(r) && !r.sealed) links.push(button('重新抽取', 'redraw', '', 'link', r.id))
+    links.push(button('通知图', 'notices', '', 'link', r.id))
+    if (canManage(r)) {
+      links.push(button(r.sealed ? '下载确认单' : '生成确认单', 'sheet', '', 'link', r.id))
+      if (r.sealed) links.push(button(r.signed ? '补充签字件' : '上传签字件', 'sign', '', 'link', r.id))
+    }
+  }
+  if (page === 'records' && S.deletedRecords)
+    links.push(button('删除', 'delete-record', '', 'link remove-record', r.id))
+  return `<div class="record-links">${links.join('')}</div>`
+}
 function recordsTable(rows) {
   return table(
     ['项目名称', '项目编号', '评审人数', '发起人', '发起时间', '状态', '操作'],
     rows.map((r) => [
-      `<strong>${esc(r.name)}</strong>`,
+      `<strong>${esc(r.name)}</strong>` + (r.deleted ? `<p>删除原因　${esc(r.deletionReason)}</p>` : ''),
       esc(r.code),
       r.total + ' 人',
       esc(r.actor.split(' (')[0]) + (r.actor.endsWith('[root 代操作]') ? ' · root 代操作' : ''),
       date(r.created).slice(0, 16),
-      badge(
-        !r.sealed && r.rounds ? '已补抽 ' + r.rounds + ' 次' : status(r),
-        r.reason ? 'gray' : r.finished ? 'green' : 'orange',
-      ),
-      button(r.uid === S.me.id && !r.finished ? '继续抽取' : '查看详情', 'record', '', 'link', r.id) +
-        (r.finished && !r.reason && !r.sealed && canManage(r)
-          ? button('重新抽取', 'redraw', '', 'link', r.id)
-          : '') +
-        (r.finished && !r.reason ? button('通知图', 'notices', '', 'link', r.id) : '') +
-        (r.finished && !r.reason && canManage(r)
-          ? button(r.sealed ? '下载确认单' : '生成确认单', 'sheet', '', 'link', r.id)
-          : ''),
+      r.deleted
+        ? badge('已删除', 'gray')
+        : badge(
+            !r.sealed && r.rounds ? '已补抽 ' + r.rounds + ' 次' : status(r),
+            r.reason ? 'gray' : r.finished ? 'green' : 'orange',
+          ),
+      recordActions(r),
     ]),
     '暂无抽取记录',
   )
+}
+function confirmVisibility(id, restore) {
+  const row = (restore ? S.deletedRecords : S.records).find((r) => r.id === id)
+  const label = restore ? '恢复' : '删除'
+  modal(
+    label + '抽取记录',
+    `<form id="visibility"><div><h3>${esc(row.name)}</h3><p>${esc(row.code)}　·　${status(row)}　·　${row.total} 人</p></div>
+ ${restore ? '<p>恢复后会重新显示在抽取记录中，保留原来的封存和归档状态。</p>' : `<p>该记录将从工作台和抽取记录中移除。原编号、抽取日志和附件会保留，root 可以从“已删除”中恢复。</p>${field('删除原因', 'reason', '', 'required maxlength="200" placeholder="请说明删除原因，操作将记入抽取日志"')}`}
+ <div class="actions">${button('取消', 'close', '', 'secondary')}<button class="${restore ? 'primary' : 'primary remove-submit'}" type="submit">确认${label}</button></div></form>`,
+  )
+  $('#visibility').changeRequest = { id, code: row.code, version: row.version, restore }
 }
 function home() {
   const today = day(Date.now())
@@ -244,7 +269,14 @@ function listPage() {
     page === 'people'
       ? S.departments.map((d) => [d.id, d.name])
       : page === 'records'
-        ? ['待抽取', '已完成', '已封存', '已归档', '已作废'].map((x) => [x, x])
+        ? [
+            '待抽取',
+            '已完成',
+            '已封存',
+            '已归档',
+            '已作废',
+            ...(S.deletedRecords ? ['已删除'] : []),
+          ].map((x) => [x, x])
         : []
   $('main').innerHTML =
     title(
@@ -279,15 +311,17 @@ async function renderList() {
         esc(r.code),
         date(r.time),
         esc(r.actor),
-        esc(r.action),
-        button('查看抽取记录', 'record', '', 'link', r.projectId),
+        esc(r.action) +
+          (r.deletionReason ? '<p class="delete-reason">' + esc(r.deletionReason) + '</p>' : ''),
+        r.deleted ? badge('已删除', 'gray') : button('查看抽取记录', 'record', '', 'link', r.projectId),
       ]),
     )
   } else {
     const matches = (...values) => values.join(' ').toLowerCase().includes(q.toLowerCase())
-    const rows = S[page].filter((r) => {
+    const trash = page === 'records' && filter === '已删除'
+    const rows = (trash ? S.deletedRecords || [] : S[page]).filter((r) => {
       if (page === 'records')
-        return (!filter || status(r) === filter) && matches(r.name, r.code, r.actor)
+        return (trash || !filter || status(r) === filter) && matches(r.name, r.code, r.actor)
       return (
         (!filter || r.dept === Number(filter)) &&
         matches(
@@ -527,13 +561,15 @@ function noticeCanvas(s, person) {
   }
   const titleLines = wrap(s.name, 944, 44, true)
   const codes = wrap('项目编号　' + s.code, 944, 28)
-  const header = 200 + titleLines.length * 60 + codes.length * 42
+  const header = 185 + titleLines.length * 62 + codes.length * 42
   const greeting = wrap(person.name + '，您好！', 944, 44, true)
-  const venue = wrap(s.location || '另行通知', 860, 38, true)
-  const panel = header + greeting.length * 60 + 185
+  const venue = wrap(s.location || '另行通知', 782, 38, true)
+  const panel = header + greeting.length * 60 + 160
+  const venueTop = panel + 267
+  const panelBottom = venueTop + (venue.length - 1) * 56 + 64
   const canvas = document.createElement('canvas')
   canvas.width = 1080
-  canvas.height = panel + venue.length * 54 + 414
+  canvas.height = panelBottom + 222
   const c = canvas.getContext('2d')
   const ink = '#132949',
     gray = '#586c88',
@@ -553,37 +589,60 @@ function noticeCanvas(s, person) {
     c.fillText(value, x, y)
   }
   box(0, 0, 1080, canvas.height, '#fff')
-  const gradient = c.createLinearGradient(0, 0, 1080, 220)
-  gradient.addColorStop(0, '#1747bd')
-  gradient.addColorStop(1, '#3181f9')
+  function symbol(path, x, y, color, scale = 1.5) {
+    c.save()
+    c.translate(x, y)
+    c.scale(scale, scale)
+    c.strokeStyle = color
+    c.lineWidth = 1.9
+    c.lineJoin = c.lineCap = 'round'
+    c.stroke(new Path2D(path))
+    c.restore()
+  }
+  const gradient = c.createLinearGradient(0, 0, 1080, header)
+  gradient.addColorStop(0, '#123897')
+  gradient.addColorStop(1, '#206ce9')
   box(0, 0, 1080, header, gradient)
-  c.strokeStyle = '#ffffff20'
+  c.strokeStyle = '#ffffff16'
   c.lineWidth = 2
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 12; i++) {
     c.beginPath()
-    c.arc(1110, 0, 140 + i * 18, 0, Math.PI * 2)
+    c.arc(1130, -148, 230 + i * 18, 0, Math.PI * 2)
     c.stroke()
   }
-  text('采购评审通知', 64, 66, 38, '#fff', true)
-  text('仅限本人查阅', 1016, 66, 26, '#eaf2ff', false, 'right')
-  box(64, 108, 952, 2, '#ffffff45')
-  titleLines.forEach((v, i) => text(v, 64, 166 + i * 60, 44, 'white', true))
-  codes.forEach((v, i) => text(v, 64, 166 + titleLines.length * 60 + i * 42, 28, '#e0edff'))
-  greeting.forEach((v, i) => text(v, 64, header + 80 + i * 60, 44, ink, true))
+  symbol('M5 2H15L20 7V22H4V2Z M14 2V8H20 M8 14L11 17L16 12', 64, 44, '#fff', 1.7)
+  text('采购评审通知', 122, 65, 36, '#fff', true)
+  box(786, 35, 230, 60, '#ffffff20', 30)
+  symbol('M5 10H19V21H5Z M8 10V7A4 4 0 0 1 16 7V10 M12 14V17', 809, 50, '#fff', 1.25)
+  text('仅限本人查阅', 852, 65, 24, '#fff')
+  box(64, 119, 952, 2, '#ffffff38')
+  titleLines.forEach((v, i) => text(v, 64, 178 + i * 62, 44, '#fff', true))
+  codes.forEach((v, i) => text(v, 64, 174 + titleLines.length * 62 + i * 42, 28, '#dfecff'))
+  greeting.forEach((v, i) => text(v, 64, header + 72 + i * 60, 42, ink, true))
   text(
     person.method === '指定' ? '您已被指定为本项目的评审专家。' : '您已被抽中担任本项目的评审专家。',
     64,
-    panel - 68,
-    36,
+    panel - 60,
+    35,
+    '#314664',
   )
-  box(64, panel, 952, 239 + venue.length * 54, '#eff5ff', 24)
-  text('评审时间（北京时间）', 108, panel + 54, 28, blue, true)
-  text(s.reviewAt?.replace('T', '  ') || '另行通知', 108, panel + 113, 42, ink, true)
-  box(108, panel + 159, 864, 2, '#d8e5f9')
-  text('评审地点', 108, panel + 208, 28, blue, true)
-  venue.forEach((v, i) => text(v, 108, panel + 265 + i * 54, 38, ink, true))
-  text('请按时参加评审。如无法出席，请及时联系项目经办人。', 64, canvas.height - 110, 32)
-  text(site, 64, canvas.height - 48, 25, gray)
+  box(64, panel, 952, panelBottom - panel, '#eff5ff', 26)
+  symbol('M3 5H21V21H3Z M3 10H21 M8 3V7 M16 3V7 M8 15L11 18L16 13', 106, panel + 34, blue, 1.8)
+  text('评审时间（北京时间）', 178, panel + 55, 28, blue, true)
+  text(s.reviewAt?.replace('T', '  ') || '另行通知', 178, panel + 110, 43, ink, true)
+  box(106, panel + 165, 868, 2, '#d7e5fb')
+  symbol(
+    'M20 10C20 15 12 22 12 22S4 15 4 10A8 8 0 1 1 20 10Z M15 10A3 3 0 1 1 9 10A3 3 0 1 1 15 10Z',
+    106,
+    panel + 190,
+    blue,
+    1.85,
+  )
+  text('评审地点', 178, panel + 212, 28, blue, true)
+  venue.forEach((v, i) => text(v, 178, venueTop + i * 56, 38, ink, true))
+  text('请按时参加评审。如无法出席，请及时联系项目经办人。', 64, panelBottom + 66, 32, ink)
+  box(64, panelBottom + 126, 952, 2, '#e6edf7')
+  text(site, 64, panelBottom + 172, 26, gray)
   return canvas
 }
 function notices(r, selected) {
@@ -665,7 +724,79 @@ function redrawForm(r) {
   )
 }
 const uploadField = (label) =>
-  `<label class="upload">${label}<input required multiple name="files" type="file" accept="image/jpeg,image/png,image/webp,application/pdf"><small>支持 JPG、PNG、WebP 或 PDF，每批最多 8 份，合计不超过 12 MB。</small></label>`
+  `<div class="upload"><label>${label}<input required multiple name="files" type="file" accept="image/jpeg,image/png,image/webp,application/pdf"></label>
+  <div class="paste-row"><button class="link" type="button">粘贴截图</button><small>也可在本窗口按 Ctrl + V 或 ⌘ + V</small></div>
+  <small>JPG、PNG、WebP 或 PDF，最多 8 份，共 12 MB 以内。</small>
+  <div class="attachments" aria-live="polite"></div></div>`
+function enableAttachments(input) {
+  const group = input.closest('.upload')
+  const list = group.querySelector('.attachments')
+  const paste = group.querySelector('button')
+  const images = ['image/png', 'image/jpeg', 'image/webp']
+  let files = [],
+    serial = 0
+  function render(next) {
+    if (next.length > 8 || next.reduce((n, f) => n + f.size, 0) > 12 * 1024 * 1024) {
+      toast('每批最多 8 份文件，合计不超过 12 MB')
+    } else files = next
+    const transfer = new DataTransfer()
+    for (const file of files) transfer.items.add(file)
+    input.files = transfer.files
+    list.replaceChildren()
+    files.forEach((file, i) => {
+      const row = document.createElement('div')
+      row.innerHTML = `<span>${esc(file.name)}</span><button type="button" class="link">移除</button>`
+      row.querySelector('button').onclick = () => render(files.filter((_, k) => k !== i))
+      list.append(row)
+      if (images.includes(file.type) && window.createImageBitmap) {
+        const canvas = document.createElement('canvas')
+        canvas.width = 100
+        canvas.height = 76
+        row.prepend(canvas)
+        createImageBitmap(file)
+          .then((bitmap) => {
+            const scale = Math.min(100 / bitmap.width, 76 / bitmap.height)
+            const w = bitmap.width * scale,
+              h = bitmap.height * scale
+            canvas.getContext('2d').drawImage(bitmap, (100 - w) / 2, (76 - h) / 2, w, h)
+            bitmap.close()
+          })
+          .catch(() => canvas.remove())
+      }
+    })
+  }
+  input.onchange = () => render([...files, ...input.files])
+  function addScreenshots(blobs) {
+    if (!dialog.open || !input.isConnected) return
+    const shots = blobs
+      .filter((b) => images.includes(b.type))
+      .map((b) => new File([b], `截图-${++serial}.${b.type.split('/')[1]}`, { type: b.type }))
+    if (!shots.length) return toast('未找到截图，请先复制图片，或选择文件上传')
+    render([...files, ...shots])
+  }
+  input.addScreenshots = addScreenshots
+  paste.onclick = async () => {
+    try {
+      const blobs = []
+      for (const item of await navigator.clipboard.read()) {
+        const type = images.find((t) => item.types.includes(t))
+        if (type) blobs.push(await item.getType(type))
+      }
+      addScreenshots(blobs)
+    } catch {
+      if (dialog.open && input.isConnected) toast('无法读取剪贴板，请按 Ctrl + V 或 ⌘ + V 粘贴截图')
+    }
+  }
+}
+document.addEventListener('paste', (e) => {
+  if (!dialog.open) return
+  const input = dialog.querySelector('.upload input')
+  if (!input?.addScreenshots) return
+  const blobs = Array.from(e.clipboardData?.files || [])
+  if (!blobs.some((b) => b.type.startsWith('image/'))) return
+  e.preventDefault()
+  input.addScreenshots(blobs)
+})
 async function readFiles(form) {
   const files = Array.from(form.elements.files.files)
   if (!files.length || files.length > 8 || files.reduce((n, f) => n + f.size, 0) > 12 * 1024 * 1024)
@@ -713,7 +844,7 @@ function sealForm(r) {
    ['最终入选专家', '所在单位及部门', '产生方式'],
    r.current.map((p, i) => [esc(p.name), esc(r.units[i] || '未登记'), origin(r, p)]),
  )}
- <div class="seal-alert"><strong>生成后永久封存，无法再补抽</strong><p>请先核实所有专家均可参加。确认后系统将生成 PDF，打印并签字后请上传签字件。</p></div>
+ <div class="seal-alert"><strong>生成后永久封存，无法再补抽</strong><p>确认单中“能否参加”统一填“是”。请先核实所有专家均可参加，打印并签字后上传签字件。</p></div>
  ${actions('确认封存并下载 PDF')}</form>`,
     true,
   )
@@ -952,7 +1083,12 @@ async function handle(btn) {
         record,
         record.documents.find((f) => f.id === id),
       )
+    case 'delete-record':
+    case 'restore-record':
+      return confirmVisibility(id, act === 'restore-record')
     case 'sign':
+      if (id) record = await api('record', { id })
+      if (!record.sealed || !canManage(record)) throw Error('请刷新后核对封存状态')
       return modal(
         '上传签字件',
         `<form id="signed"><h3>${esc(record.snapshot.name)}</h3><p>请确认组织人员和监督人员均已签字。支持扫描件或多张照片，上传后只可追加，不可删除。</p>${uploadField('签字确认单')}${actions('确认上传归档')}</form>`,
@@ -1052,6 +1188,17 @@ async function formSubmit(form) {
       await route()
       showRecord(result)
       await getDocument(result, result.sealed)
+      return
+    }
+    case 'visibility': {
+      const { restore, ...request } = form.changeRequest
+      await api(restore ? 'restore-record' : 'delete-record', { ...request, reason: b.reason })
+      close()
+      if (await refresh()) {
+        offset = 0
+        await renderList()
+        toast(restore ? '已恢复抽取记录' : '已删除，可在“已删除”中恢复')
+      }
       return
     }
     case 'signed': {

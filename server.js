@@ -63,8 +63,37 @@ function validPassword(p) {
   if (typeof p !== 'string' || p.trim().length < 10 || p.length > 128) fail('密码需为 10 至 128 位')
   return p
 }
+// The latest event is also the record version. Deletion keeps the original
+// commitment, project code and sealed documents inside the audit chain.
+const recordActions =
+  "('锁定抽取范围','执行随机抽取','重新抽取','生成确认单并封存','上传签字件','作废待抽取项目','删除抽取记录','恢复抽取记录')"
+const lastEvent = (key) =>
+  `SELECT max(e.id) FROM logs e WHERE e.action IN ${recordActions} AND json_extract(e.detail,'$.id')=${key}`
+function recordEvent(id) {
+  return one(`SELECT id,action FROM logs WHERE id=(${lastEvent('?')})`, id)
+}
+function changeVisibility(ctx, b, restore) {
+  check(ctx.root && !ctx.acting)
+  if (!Number.isSafeInteger(b.id)) fail('记录编号无效')
+  const r = one('SELECT id,code FROM records WHERE id=?', b.id)
+  if (!r) fail('记录不存在', 404)
+  const event = recordEvent(r.id)
+  if (
+    !event ||
+    b.version !== event.id ||
+    b.code !== r.code ||
+    restore !== (event.action === '删除抽取记录')
+  )
+    fail('记录已变化，请刷新后核对', 409)
+  const detail = { id: r.id, code: r.code, previous: event.id }
+  if (!restore) detail.reason = str(b.reason, 200)
+  audit(ctx, restore ? '恢复抽取记录' : '删除抽取记录', detail)
+  if (scheduler) setImmediate(() => scheduler.queue())
+  return {}
+}
 function byId(table, id) {
   if (!Number.isSafeInteger(id)) fail('编号无效')
+  if (table === 'records' && recordEvent(id)?.action === '删除抽取记录') fail('该记录已删除', 404)
   return one('SELECT * FROM ' + table + ' WHERE id=?', id) || fail('记录不存在', 404)
 }
 function authenticate(ctx) {
@@ -165,12 +194,16 @@ function state(ctx) {
   data.departments = all('SELECT * FROM departments ORDER BY id')
   data.people = all('SELECT * FROM people ORDER BY id')
   data.revision = digest([data.departments, data.people])
-  data.records = all(`SELECT id,uid,code,created,finished,reason,
+  const records = all(`SELECT records.id,uid,code,created,finished,reason,
+    last.id version, last.action='删除抽取记录' deleted,
+    CASE WHEN last.action='删除抽取记录' THEN json_extract(last.detail,'$.reason') END deletionReason,
     json_extract(snapshot,'$.name') name,json_extract(snapshot,'$.actor') actor,
     EXISTS(SELECT 1 FROM documents WHERE pid=records.id AND kind='sheet') sealed,
     EXISTS(SELECT 1 FROM documents WHERE pid=records.id AND kind='signed') signed,
     json_extract(snapshot,'$.total') total,(SELECT count(*) FROM logs WHERE action='重新抽取' AND json_extract(detail,'$.id')=records.id) rounds
-    FROM records ORDER BY id DESC`)
+    FROM records LEFT JOIN logs last ON last.id=(${lastEvent('records.id')}) ORDER BY records.id DESC`)
+  data.records = records.filter((r) => !r.deleted)
+  if (ctx.root && !ctx.acting) data.deletedRecords = records.filter((r) => r.deleted)
   if (ctx.admin && scheduler) data.backup = scheduler.status()
   if (ctx.admin) data.users = all('SELECT ' + fields + ' FROM users ORDER BY id')
   return data
@@ -234,7 +267,8 @@ function lockDraw(ctx, b) {
   const name = str(b.name, 100),
     code = str(b.code, 60).normalize('NFKC').trim().toUpperCase()
   if (!code) fail('请填写项目编号')
-  if (one('SELECT id FROM records WHERE code=?', code)) fail('该项目编号已锁定，请在抽取记录中查看', 409)
+  if (one('SELECT id FROM records WHERE code=?', code))
+    fail('该项目编号已使用，删除后也不能重复使用', 409)
   const { planned } = b
   if (!Number.isSafeInteger(planned) || planned < 1) fail('项目预定人数须为正整数')
   const reviewAt = str(b.reviewAt, 16),
@@ -531,6 +565,8 @@ async function api(ctx, path, b) {
     return {}
   }
   check(!u.mustChange || ctx.acting)
+  if (path === 'delete-record' || path === 'restore-record')
+    return transaction(() => changeVisibility(ctx, b, path === 'restore-record'))
   if (path === 'seal') return seal(ctx, b)
   if (path === 'signed') return transaction(() => signed(ctx, b))
   if (path === 'document') return download(ctx, b)
@@ -594,14 +630,15 @@ async function api(ctx, path, b) {
     }
     const query = '%' + str(b.q || '', 64, 0) + '%'
     const where = ` FROM logs l LEFT JOIN records r ON r.id=json_extract(l.detail,'$.id')
-      WHERE l.id<=? AND l.action IN ('锁定抽取范围','执行随机抽取','重新抽取','生成确认单并封存','上传签字件','作废待抽取项目')
+      LEFT JOIN logs last ON last.id=(${lastEvent('r.id')})
+      WHERE l.id<=? AND l.action IN ${recordActions}
       AND (l.actor LIKE ? OR l.action LIKE ? OR r.code LIKE ? OR r.snapshot LIKE ? OR r.results LIKE ?
       OR json_extract(l.detail,'$.snapshot.reason') LIKE ? OR json_extract(l.detail,'$.results') LIKE ?)`
     const until = Number.isSafeInteger(b.until) ? b.until : one('SELECT max(id) n FROM logs').n
     const args = [until, query, query, query, query, query, query, query]
     const offset = Number.isSafeInteger(b.offset) ? Math.max(0, b.offset) : 0
     const items = all(
-      "SELECT l.id,l.time,l.actor,l.ip,l.action,l.prev,l.hash,r.id projectId,r.code,json_extract(r.snapshot,'$.name') project" +
+      "SELECT l.id,l.time,l.actor,l.ip,l.action,l.prev,l.hash,last.action='删除抽取记录' deleted,CASE WHEN l.action='删除抽取记录' THEN json_extract(l.detail,'$.reason') END deletionReason,r.id projectId,r.code,json_extract(r.snapshot,'$.name') project" +
         where +
         ' ORDER BY l.id DESC LIMIT 20 OFFSET ?',
       ...args,
